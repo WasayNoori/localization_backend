@@ -341,8 +341,10 @@ name/description in this language with `stale` and `review`, or null) and its se
 `sourceText`, `translation` (`text`, `translatedAt`, `contextUsed`, or null),
 the current non-superseded `clip` (`id`, `qcStatus`, `qcIssues`, …, or
 null), a derived `status` (`not_translated` | `translated` | `audio_ready` |
-`qc_failed`), `audioStale` (clip spoken from different text than the
-current translation) and `voiceChanged` (clip made with a voice other than
+`qc_failed`), `sourceEditedAt` (when the English was edited via
+`PUT /segments/:segmentId`; null = as parsed), `translationStale`
+(translation older than that edit), `audioStale` (clip spoken from different
+text than the current translation, or older than the English edit) and `voiceChanged` (clip made with a voice other than
 the language's current one — the next generate redoes it; false when the
 language has no voice set). For `en` the source text is the translation. 404 if
 the lesson doesn't exist. This is what the frontend's lesson page renders.
@@ -398,6 +400,10 @@ Body: `{ boxFolderId, segmentId?, verifyBoxFiles?, force? }`.
 than the language's current `voice_id` (voice changed in Settings): those
 clips are superseded and redone in the same pass, any language including
 `en`. Response `voiceChanged` = how many of `missingSegments` that was.
+Likewise segments whose English was edited (`PUT /segments/:segmentId`)
+after their clip was made: superseded and redone, `textChanged` counts them;
+a translation older than the edit is re-translated (DeepL) before voicing,
+hand override or not.
 `force` without `segmentId` regenerates every clip of the lesson in that
 language — the lesson page's "Regenerate all audio" (EN tab included).
 
@@ -492,6 +498,33 @@ now holds audio synthesized from the discarded translation). To regenerate
 audio once satisfied with the new translation, call
 `POST /lessons/:lessonId/localizations/:targetLanguage/generate` with
 `segmentId` + `force: true`.
+
+---
+
+## `PUT /segments/:segmentId`
+
+Sync — edits one segment's English in place. Logic in `editSegmentText`
+(`src/services/segments/editSegmentText.ts`). Body `{ text }` (trimmed). For
+small script fixes without a re-parse, which would drop every translation and
+clip in the lesson.
+
+Sets `lesson_segments.text_edited_at` — the per-segment change flag. That
+segment's translations (hand overrides included) and clips in every
+language created before it are stale; the rest of the lesson isn't touched.
+Then, no `force` needed:
+- course translation (`missing`) or the lesson generate re-translates just
+  the flagged segments;
+- generate (lesson or course audio job) redoes just their clips.
+
+Also applies the same edit to `lessons.script_text` when the old text occurs
+there exactly once, moving `parsed_at` along so the lesson isn't
+`parseStale`; `scriptSynced: false` otherwise (segment still edited). Claude's
+ambiguous-term decisions for the segment are dropped (re-checked on the next
+translate); a person's stay. Nothing is deleted.
+
+Returns `{ segmentId, lessonId, text, changed, textEditedAt, scriptSynced,
+staleTranslations, staleAudio }` (the last two = languages). Same text →
+`changed: false`, nothing flagged. 400 empty, 404 unknown segment.
 
 ---
 

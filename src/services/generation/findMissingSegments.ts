@@ -2,6 +2,7 @@
 import { and, eq, inArray, ne } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
 import { lessonSegments, ttsClips } from "../../db/schema.js";
+import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { VoiceNotConfiguredError, type IVoiceSettingsProvider } from "../../interfaces/IvoiceSettingsProvider.js";
 
 export interface ActiveClip {
@@ -9,6 +10,7 @@ export interface ActiveClip {
   segmentId: string;
   boxFileId: string | null;
   voiceId: string;
+  createdAt: Date;
 }
 
 export interface MissingSegmentsResult {
@@ -17,6 +19,8 @@ export interface MissingSegmentsResult {
   activeClips: ActiveClip[];
   /** Active clips made with a voice other than `currentVoiceId` — they count as missing. */
   voiceChangedClips: ActiveClip[];
+  /** Active clips made before their segment's English was edited (text_edited_at) — they count as missing. */
+  textChangedClips: ActiveClip[];
   missingSegments: (typeof lessonSegments.$inferSelect)[];
 }
 
@@ -30,6 +34,9 @@ export interface MissingSegmentsResult {
  * With `currentVoiceId`, an active clip made with a different voice (the
  * voice was changed in Settings since) is reported in voiceChangedClips and
  * its segment counts as missing — so a plain "generate missing" redoes it.
+ * Likewise an active clip older than its segment's English edit
+ * (lesson_segments.text_edited_at), in every language: it was spoken from
+ * the old English or a translation of it.
  */
 export async function findMissingSegments(
   db: Database,
@@ -44,7 +51,7 @@ export async function findMissingSegments(
     .orderBy(lessonSegments.sequenceIndex);
 
   if (segments.length === 0) {
-    return { segments: [], activeClips: [], voiceChangedClips: [], missingSegments: [] };
+    return { segments: [], activeClips: [], voiceChangedClips: [], textChangedClips: [], missingSegments: [] };
   }
 
   const segmentIds = segments.map((s) => s.id);
@@ -52,7 +59,7 @@ export async function findMissingSegments(
   // "Active" mirrors the tts_clips partial unique index: any row whose
   // qc_status isn't 'superseded' already satisfies this segment+language.
   const allActive = await db
-    .select({ id: ttsClips.id, segmentId: ttsClips.segmentId, boxFileId: ttsClips.boxFileId, voiceId: ttsClips.voiceId })
+    .select({ id: ttsClips.id, segmentId: ttsClips.segmentId, boxFileId: ttsClips.boxFileId, voiceId: ttsClips.voiceId, createdAt: ttsClips.createdAt })
     .from(ttsClips)
     .where(
       and(
@@ -61,15 +68,19 @@ export async function findMissingSegments(
         ne(ttsClips.qcStatus, "superseded")
       )
     );
+  const editedAt = new Map(segments.map((s) => [s.id, s.textEditedAt]));
   const voiceChanged = (c: ActiveClip) => !!currentVoiceId && c.voiceId !== currentVoiceId;
-  const activeClips = allActive.filter((c) => !voiceChanged(c));
+  const textChanged = (c: ActiveClip) => madeBeforeTextEdit(c.createdAt, editedAt.get(c.segmentId) ?? null);
+  const activeClips = allActive.filter((c) => !voiceChanged(c) && !textChanged(c));
   const voiceChangedClips = allActive.filter(voiceChanged);
+  const textChangedClips = allActive.filter((c) => !voiceChanged(c) && textChanged(c));
   const activeSegmentIds = new Set(activeClips.map((c) => c.segmentId));
 
   const missingSegments = segments.filter((s) => !activeSegmentIds.has(s.id));
 
-  return { segments, activeClips, voiceChangedClips, missingSegments };
+  return { segments, activeClips, voiceChangedClips, textChangedClips, missingSegments };
 }
+
 
 /** The language's configured voice id, or null when none is set (callers then skip voice-change detection). */
 export async function currentVoiceIdFor(provider: IVoiceSettingsProvider, language: string): Promise<string | null> {

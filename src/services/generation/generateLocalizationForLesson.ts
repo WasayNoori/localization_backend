@@ -15,6 +15,7 @@ import type { IFileStorageService } from "../../interfaces/IFileStorageService.j
 import type { IVoiceSettingsProvider } from "../../interfaces/IvoiceSettingsProvider.js";
 import type { IClipStore } from "../../interfaces/IClipStore.js";
 import { findMissingSegments } from "./findMissingSegments.js";
+import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { translateAndStoreSegment } from "../translation/translateAndStoreSegment.js";
 import { buildLessonContext, type TranslationContext } from "../translation/buildLessonContext.js";
 
@@ -51,6 +52,8 @@ export interface GenerateLocalizationResult {
   missingSegments: number;
   /** Of missingSegments: clips that existed but were made with a voice other than the language's current one. */
   voiceChanged: number;
+  /** Of missingSegments: clips that existed but were spoken from English edited since (PUT /segments/:id). */
+  textChanged: number;
   succeeded: string[];
   errors: { segmentId: string; error: string }[];
   /** True when shouldStop ended the run early. */
@@ -90,7 +93,9 @@ export interface GenerateLocalizationOptions {
  * full query-loop writeup.
  * Basically, we give this a single lesson and it generates missing clips.
  * "Missing" includes clips made with a voice other than the language's
- * current one (voice changed in Settings) — those are redone too.
+ * current one (voice changed in Settings) and clips older than their
+ * segment's English edit (text_edited_at) — those are redone too, and a
+ * translation older than the edit is re-translated first.
  */
 export async function generateLocalizationForLesson(
   deps: GenerateLocalizationDeps,
@@ -104,7 +109,7 @@ export async function generateLocalizationForLesson(
   const voiceSettingsRow = await deps.voiceSettingsProvider.getSettings(targetLanguage);
 
   // Clips made with another voice (changed in Settings since) count as missing.
-  const { segments, activeClips, voiceChangedClips } = await findMissingSegments(
+  const { segments, activeClips, voiceChangedClips, textChangedClips } = await findMissingSegments(
     db,
     lessonId,
     targetLanguage,
@@ -112,7 +117,7 @@ export async function generateLocalizationForLesson(
   );
 
   if (segments.length === 0) {
-    return { lessonId, targetLanguage, totalSegments: 0, missingSegments: 0, voiceChanged: 0, succeeded: [], errors: [] };
+    return { lessonId, targetLanguage, totalSegments: 0, missingSegments: 0, voiceChanged: 0, textChanged: 0, succeeded: [], errors: [] };
   }
 
   const activeSegmentIds = new Set(activeClips.map((c) => c.segmentId));
@@ -126,8 +131,10 @@ export async function generateLocalizationForLesson(
   // Old-voice clips are superseded up front (the partial unique index allows
   // one active clip per segment+language) and regenerate through the normal
   // missing-segment loop below, like force.
+  // Same for clips spoken from English that has been edited since (text_edited_at).
   const voiceChangedInScope = inScope(voiceChangedClips);
-  for (const clip of voiceChangedInScope) await supersede(clip.id);
+  const textChangedInScope = inScope(textChangedClips);
+  for (const clip of [...voiceChangedInScope, ...textChangedInScope]) await supersede(clip.id);
 
   if (options.force) {
     // Regenerate everything in scope regardless of current state — supersede
@@ -181,8 +188,7 @@ export async function generateLocalizationForLesson(
           ? segment.text
           : await resolveTranslatedText(
               deps,
-              segment.id,
-              segment.text,
+              segment,
               targetLanguage,
               lessonContext.forIndex(segmentIndexById.get(segment.id)!)
             );
@@ -264,6 +270,7 @@ export async function generateLocalizationForLesson(
     totalSegments: segments.length,
     missingSegments: missingSegments.length,
     voiceChanged: voiceChangedInScope.length,
+    textChanged: textChangedInScope.length,
     succeeded,
     errors,
     stopped,
@@ -272,12 +279,12 @@ export async function generateLocalizationForLesson(
 
 async function resolveTranslatedText(
   deps: GenerateLocalizationDeps,
-  segmentId: string,
-  englishText: string,
+  segment: typeof lessonSegments.$inferSelect,
   targetLanguage: string,
   context: TranslationContext
 ): Promise<string> {
   const { db } = deps;
+  const segmentId = segment.id;
 
   const [existing] = await db
     .select()
@@ -285,14 +292,16 @@ async function resolveTranslatedText(
     .where(and(eq(segmentTranslations.segmentId, segmentId), eq(segmentTranslations.targetLanguage, targetLanguage)))
     .limit(1);
 
-  if (existing && !existing.lengthWarning) {
-    return existing.translatedText;
+  // Made from English edited since (hand override or not): translate the new text below.
+  const current = existing && !madeBeforeTextEdit(existing.createdAt, segment.textEditedAt) ? existing : undefined;
+  if (current && !current.lengthWarning) {
+    return current.translatedText;
   }
-  if (existing?.lengthWarning) {
-    throw new Error(`${existing.lengthWarning} — no audio made. Retranslate the segment (or run the course translation), then generate again.`);
+  if (current?.lengthWarning) {
+    throw new Error(`${current.lengthWarning} — no audio made. Retranslate the segment (or run the course translation), then generate again.`);
   }
 
-  const { translatedText, lengthWarning } = await translateAndStoreSegment(deps, segmentId, englishText, targetLanguage, context);
+  const { translatedText, lengthWarning } = await translateAndStoreSegment(deps, segmentId, segment.text, targetLanguage, context);
   if (lengthWarning) throw new Error(`${lengthWarning} — no audio made. Retranslate the segment, then generate again.`);
   return translatedText;
 }

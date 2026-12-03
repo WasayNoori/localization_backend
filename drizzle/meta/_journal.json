@@ -127,6 +127,13 @@
       "when": 1794869145627,
       "tag": "0017_segment_translation_override",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796255966950,
+      "tag": "0018_segment_text_edited",
+      "breakpoints": true
     }
   ]
 }

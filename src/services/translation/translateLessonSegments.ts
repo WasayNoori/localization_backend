@@ -6,6 +6,7 @@ import type { ITermSenseResolver } from "../../interfaces/ITermSenseResolver.js"
 import { checkLessonTerms, type CheckTermsResult } from "../terms/checkLessonTerms.js";
 import { loadLessonContext } from "./buildLessonContext.js";
 import { translateAndStoreSegment } from "./translateAndStoreSegment.js";
+import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { translateLessonScaffoldingIfNeeded, type TranslateScaffoldingDeps } from "./translateScaffolding.js";
 
 export interface TranslateLessonDeps extends TranslateScaffoldingDeps {
@@ -91,7 +92,7 @@ export async function translateLessonSegments(
   const errors: { segmentId: string; error: string }[] = [];
   const lengthWarnings: TranslateLessonResult["lengthWarnings"] = [];
 
-  const edited = options.keepEdited ? await editedSegmentIds(db, segments.map((s) => s.id), targetLanguage) : new Set<string>();
+  const edited = options.keepEdited ? await editedSegmentIds(db, segments, targetLanguage) : new Set<string>();
 
   for (const [index, segment] of segments.entries()) {
     if (wanted && !wanted.has(segment.id)) continue;
@@ -126,9 +127,17 @@ export async function translateLessonSegments(
 
 export class TranslateLessonError extends Error {}
 
-async function editedSegmentIds(db: Database, segmentIds: string[], targetLanguage: string): Promise<Set<string>> {
+// Hand overrides still current — one made before its segment's English was
+// edited (text_edited_at) is stale like any other translation and is redone.
+async function editedSegmentIds(
+  db: Database,
+  segments: { id: string; textEditedAt: Date | null }[],
+  targetLanguage: string
+): Promise<Set<string>> {
+  const segmentIds = segments.map((s) => s.id);
+  const editedAt = new Map(segments.map((s) => [s.id, s.textEditedAt]));
   const rows = await db
-    .select({ segmentId: segmentTranslations.segmentId })
+    .select({ segmentId: segmentTranslations.segmentId, createdAt: segmentTranslations.createdAt })
     .from(segmentTranslations)
     .where(
       and(
@@ -137,7 +146,7 @@ async function editedSegmentIds(db: Database, segmentIds: string[], targetLangua
         isNotNull(segmentTranslations.editedAt)
       )
     );
-  return new Set(rows.map((r) => r.segmentId));
+  return new Set(rows.filter((r) => !madeBeforeTextEdit(r.createdAt, editedAt.get(r.segmentId) ?? null)).map((r) => r.segmentId));
 }
 
 async function findStaleAudio(db: Database, segmentIds: string[], targetLanguage: string): Promise<string[]> {

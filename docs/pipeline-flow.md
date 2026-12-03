@@ -134,8 +134,10 @@ called by the course-level fan-out above.
    for intentional full regeneration, not drift recovery. An active clip
    whose `voice_id` isn't the language's current voice (changed in Settings
    since) also counts as missing: it's superseded up front and redone by
-   the same loop, with or without `force`, English included. The course
-   audio job and the course status endpoint use the same rule.
+   the same loop, with or without `force`, English included. Same for an
+   active clip older than its segment's `text_edited_at` (English edited via
+   `PUT /segments/:segmentId`), any language. The course audio job and the
+   course status endpoint use the same rule.
    `verifyBoxFiles`
    (skipped if `force` is set) instead checks each active clip's Box file
    still exists, superseding only the ones that don't.
@@ -144,7 +146,8 @@ called by the course-level fan-out above.
      `segment_translations` row involved, DeepL never called.
    - Otherwise, check for an existing `segment_translations` row for
      `(segment_id, target_language)`. Found → reuse `translated_text`, skip
-     DeepL. Not found → call DeepL, insert the row, use the result.
+     DeepL. Not found, or older than the segment's `text_edited_at` → call
+     DeepL, upsert the row, use the result.
    - Resolve voice/model/settings from `language_voice_settings` for this
      target language — shared by every lesson in that language, not
      per-lesson (see `docs/decisions.md`), via `IVoiceSettingsProvider`

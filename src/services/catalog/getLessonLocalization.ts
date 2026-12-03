@@ -4,6 +4,7 @@ import { reviewOf, type ScaffoldingReview } from "./getCourseStructure.js";
 import type { Database } from "../../db/client.js";
 import { lessons, lessonSegments, lessonTranslations, segmentTranslations, ttsClips } from "../../db/schema.js";
 import { lessonTitlesStale } from "../translation/translateScaffolding.js";
+import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 
 export type SegmentLocalizationStatus = "not_translated" | "translated" | "audio_ready" | "qc_failed";
 
@@ -11,6 +12,8 @@ export interface SegmentLocalization {
   id: string;
   sequenceIndex: number;
   sourceText: string;
+  /** When a person last edited the English (PUT /segments/:id) — the per-segment change flag; null = as parsed. */
+  sourceEditedAt: Date | null;
   /** Null when not translated yet. For "en" this is the source text itself. */
   /**
    * lengthWarning: the translation still looked truncated after retries — not voiced until retranslated or overridden.
@@ -20,7 +23,9 @@ export interface SegmentLocalization {
   /** The current (non-superseded) clip, if any. */
   clip: { id: string; qcStatus: string; qcIssues: string[]; createdAt: Date; generationAttempt: number } | null;
   status: SegmentLocalizationStatus;
-  /** The clip was spoken from different text than the current translation. */
+  /** The translation was made before the English was edited — translate (or generate audio) redoes it. Always false for "en". */
+  translationStale: boolean;
+  /** The clip was spoken from different text than the current translation, or made before the English was edited. */
   audioStale: boolean;
   /** The clip was made with a voice other than the language's current one — Generate audio redoes it. */
   voiceChanged: boolean;
@@ -139,10 +144,12 @@ export async function getLessonLocalization(
         id: s.id,
         sequenceIndex: s.sequenceIndex,
         sourceText: s.text,
+        sourceEditedAt: s.textEditedAt,
         translation,
         clip,
         status,
-        audioStale: !!(c && translation && c.sentenceText !== translation.text),
+        translationStale: !!(language !== "en" && t && madeBeforeTextEdit(t.createdAt, s.textEditedAt)),
+        audioStale: !!(c && ((translation && c.sentenceText !== translation.text) || madeBeforeTextEdit(c.createdAt, s.textEditedAt))),
         voiceChanged: !!(c && currentVoiceId && c.voiceId !== currentVoiceId),
       };
     }),

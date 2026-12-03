@@ -845,3 +845,23 @@ var: the layered fallback hid which value was actually in use and kept real
 keys committed. The previously hard-coded values (ElevenLabs, DeepL, DB
 connection string, Box token) were moved into the local file; they remain in
 git history and must be rotated.
+
+## Edit a segment's English in place; the change flag is per segment (2026-12-02)
+Small script fixes used to mean editing the script, which flagged the whole
+lesson `parseStale`; the re-parse then dropped every translation and clip in
+it. Added `PUT /segments/:segmentId` `{ text }`: edits `lesson_segments.text`
+and sets `text_edited_at`. A translation or clip whose `created_at` is
+earlier is stale, and the existing "missing" runs (course translation,
+lesson/course generate) redo only those — no `force`, no new run modes.
+Chose a timestamp compared against `created_at` (same idea as
+`script_updated_at > parsed_at`) over deleting dependents on edit: nothing is
+lost until replaced, old audio stays playable for comparison, and no new
+column is needed on `segment_translations`/`tts_clips`. A hand override older
+than the edit is stale too — it translated English that no longer exists.
+The same edit is applied to `lessons.script_text` (exact, single occurrence)
+with `parsed_at` moved along, so the lesson isn't flagged for a re-parse; if
+the text can't be matched the segment is still edited and `scriptSynced`
+says so. Reloading the old script file afterwards still marks the lesson
+changed — fix the source file too. Claude's term-sense decisions for the
+segment are dropped (re-checked); a person's are kept. Course character
+estimates don't count edited segments as remaining audio yet.

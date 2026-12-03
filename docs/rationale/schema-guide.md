@@ -148,12 +148,13 @@ cascades (`on delete cascade`) to delete existing `segment_translations` and
 destructive, expensive-to-redo operation (re-parsing wipes all translation
 and audio work for the lesson) — treat re-parse as a heavy action, not a
 casual one. Separately, a single `lesson_segments.text` row can be edited
-directly without a full re-parse. **Open gap, not yet resolved:** there is
-no mechanism to flag `segment_translations`/`tts_clips` as stale when the
-underlying segment text is edited this way — a direct edit silently leaves
-old translations/audio pointing at now-incorrect English text with no
-signal to regenerate. Needs a design (e.g. an `edited_at` timestamp, or
-invalidating dependent rows on edit) before this capability ships.
+without a full re-parse via `PUT /segments/:segmentId`, which sets
+`lesson_segments.text_edited_at` (timestamptz, null = text as parsed) — the
+per-segment change flag. A `segment_translations` or `tts_clips` row whose
+`created_at` is earlier is stale (made from the old English); "missing"
+translation and audio runs redo exactly those segments. Nothing is
+invalidated or deleted on edit — staleness is derived, like `parseStale`.
+(Resolves the earlier "open gap" here; see `docs/decisions.md`.)
 
 **Post-LCMS expectation:** `lessons`/`courses` become local shadow/reference
 tables synced or looked up against LCMS, with `lcms_lesson_id`/

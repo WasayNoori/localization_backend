@@ -52,6 +52,12 @@ server; the file is read once at startup.
 - What keeps them: `keepEdited` in `translateLessonSegments.ts`, and `segmentState` in `translateCourseLessons.ts`.
 - What replaces them: `translateAndStoreSegment.ts` sets `editedAt: null`.
 
+## To change what happens when a segment's English is edited
+- Write: `src/services/segments/editSegmentText.ts` (route in `segments.route.ts`); `madeBeforeTextEdit` there is the one staleness rule.
+- Translation side: `segmentState` in `translateCourseLessons.ts`, `editedSegmentIds` in `translateLessonSegments.ts`, `resolveTranslatedText` in `generateLocalizationForLesson.ts`.
+- Audio side: `textChangedClips` in `findMissingSegments.ts` (superseded in `generateLocalizationForLesson.ts`).
+- UI flags: `translationStale` / `audioStale` / `sourceEditedAt` in `getLessonLocalization.ts`.
+
 ## To change how hand corrections to scaffolding work
 `src/services/translation/correctScaffolding.ts` (validation + write) and
 the `redo` rule in `translateScaffolding.ts` (which rows `mode: "all"`

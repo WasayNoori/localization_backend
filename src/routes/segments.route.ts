@@ -5,8 +5,48 @@ import {
   overrideSegmentTranslation,
   OverrideSegmentTranslationError,
 } from "../services/translation/overrideSegmentTranslation.js";
+import { editSegmentText, EditSegmentTextError } from "../services/segments/editSegmentText.js";
 
 export async function segmentsRoute(app: FastifyInstance) {
+  app.put(
+    "/segments/:segmentId",
+    {
+      schema: {
+        description:
+          "Edits one segment's English text in place — small script fixes without a re-parse (which drops the " +
+          "lesson's translations and audio). Flags only this segment (text_edited_at): its translations (hand " +
+          "overrides included) and clips in every language go stale; the course translation ('missing') and " +
+          "generate (lesson or course, no force) redo just those. lessons.script_text gets the same edit when the " +
+          "old text occurs there exactly once (scriptSynced), so the lesson isn't flagged parse-stale. Same text = " +
+          "no-op (changed: false). Returns staleTranslations / staleAudio languages. 400 empty, 404 unknown segment.",
+        security: [{ apiKey: [] }],
+        params: {
+          type: "object",
+          required: ["segmentId"],
+          properties: { segmentId: { type: "string" } },
+        },
+        body: {
+          type: "object",
+          required: ["text"],
+          properties: { text: { type: "string", minLength: 1 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { segmentId } = request.params as { segmentId: string };
+      const { text } = request.body as { text: string };
+      try {
+        return reply.send(await editSegmentText(app.db, segmentId, text));
+      } catch (err) {
+        if (err instanceof EditSegmentTextError) {
+          return reply.code(err.statusCode).send({ error: err.statusCode === 404 ? "NotFound" : "BadRequest", message: err.message });
+        }
+        request.log.error(err, "Segment text edit failed");
+        return reply.code(500).send({ error: "InternalError", message: err instanceof Error ? err.message : "Unknown error" });
+      }
+    }
+  );
+
   app.put(
     "/segments/:segmentId/translations/:targetLanguage",
     {

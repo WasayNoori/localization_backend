@@ -1,0 +1,1 @@
+ALTER TABLE "lesson_segments" ADD COLUMN "text_edited_at" timestamp with time zone;

@@ -4,11 +4,13 @@ import type { Database } from "../../db/client.js";
 import { courseLessons, courseSections, courses, lessonSegments, segmentTranslations } from "../../db/schema.js";
 import { getTermGuidance, sameGuidance } from "../terms/termGuidance.js";
 import { getFormality } from "./getFormality.js";
+import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { translateLessonSegments, type TranslateLessonDeps } from "./translateLessonSegments.js";
 
 /**
  * missing: only segments with no translation in this language, or translated
- * under a different formality than the language's current setting (stale).
+ * under a different formality than the language's current setting, or before
+ * the segment's English was edited (text_edited_at) — stale.
  * all: every segment again.
  * Either way, hand overrides (segment_translations.edited_at) are kept.
  */
@@ -117,7 +119,11 @@ export async function courseLessonOrder(db: Database, courseId: string): Promise
 }
 
 async function segmentState(db: Database, lessonId: string, targetLanguage: string) {
-  const all = await db.select({ id: lessonSegments.id }).from(lessonSegments).where(eq(lessonSegments.lessonId, lessonId));
+  const all = await db
+    .select({ id: lessonSegments.id, textEditedAt: lessonSegments.textEditedAt })
+    .from(lessonSegments)
+    .where(eq(lessonSegments.lessonId, lessonId));
+  const editedAt = new Map(all.map((s) => [s.id, s.textEditedAt]));
   if (!all.length) return { all, untranslated: [] as string[] };
   const formality = (await getFormality(db, targetLanguage)) ?? null;
   const guidance = await getTermGuidance(db, all.map((s) => s.id), targetLanguage);
@@ -130,6 +136,7 @@ async function segmentState(db: Database, lessonId: string, targetLanguage: stri
           termGuidance: segmentTranslations.termGuidance,
           lengthWarning: segmentTranslations.lengthWarning,
           editedAt: segmentTranslations.editedAt,
+          createdAt: segmentTranslations.createdAt,
         })
         .from(segmentTranslations)
         .where(
@@ -146,12 +153,14 @@ async function segmentState(db: Database, lessonId: string, targetLanguage: stri
       // re-translate a lesson or segment by hand to apply them to older ones.
       // A translation flagged as truncated is tried again.
       // A hand override (edited_at) is always done — a person's word wins.
+      // Except: anything made before the segment's English was edited is stale, override or not.
       .filter(
         (r) =>
-          r.editedAt !== null ||
+          !madeBeforeTextEdit(r.createdAt, editedAt.get(r.segmentId) ?? null) &&
+          (r.editedAt !== null ||
           (r.formality === formality &&
           !r.lengthWarning &&
-          (r.termGuidance === null || sameGuidance(r.termGuidance, guidance.get(r.segmentId))))
+          (r.termGuidance === null || sameGuidance(r.termGuidance, guidance.get(r.segmentId)))))
       )
       .map((r) => r.segmentId)
   );

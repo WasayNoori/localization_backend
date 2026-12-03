@@ -273,6 +273,11 @@ export const lessonSegments = pgTable(
     // of the pipeline treats both the same. A re-parse keeps the lesson's value
     // unless another is asked for.
     granularity: text("granularity").$type<SegmentGranularity>().notNull().default("segment"),
+    // Set when a person edited this segment's English (PUT /segments/:id) —
+    // the per-segment change flag. A translation or clip created before it was
+    // made from the old English and is stale: "missing" translation/audio runs
+    // redo exactly those, nothing else in the lesson. Null = text as parsed.
+    textEditedAt: timestamp("text_edited_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
