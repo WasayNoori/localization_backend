@@ -22,7 +22,9 @@ import type { IScriptProofreader } from "../interfaces/IScriptProofreader.js";
 import { ClaudeScriptProofreader } from "../services/proofreading/ClaudeScriptProofreader.js";
 import { createDbClient, type Database } from "../db/client.js";
 import { buildSecretsProvider } from "./secrets-provider.js";
-import { failInterruptedJobs } from "../services/jobs/courseTranslationJob.js";
+import type { IJobResumer } from "../interfaces/IJobResumer.js";
+import { CourseTranslationJobResumer } from "../services/jobs/CourseTranslationJobResumer.js";
+import { CourseAudioJobResumer } from "../services/jobs/CourseAudioJobResumer.js";
 import type { ILessonOutputStore } from "../interfaces/ILessonOutputStore.js";
 import { LocalFolderLessonOutputStore } from "../services/output/LocalFolderLessonOutputStore.js";
 import type { IClipStore } from "../interfaces/IClipStore.js";
@@ -61,6 +63,8 @@ declare module "fastify" {
     mondayBoardReader: IMondayBoardReader;
     /** Course-level audit checks besides audio (outline, quiz…); modules add theirs. */
     courseAuditChecks: ICourseAuditCheck[];
+    /** Resume jobs a restart interrupted, one per job kind; modules add theirs (see plugins/job-resume.ts). */
+    jobResumers: IJobResumer[];
     // decorate with concrete service implementations as they're built, ...
   }
 }
@@ -77,10 +81,6 @@ export const container = fp(async (app: FastifyInstance) => {
 
   const db = createDbClient(databaseUrl);
   app.decorate("db", db);
-
-  // Course jobs run in-process; any left "running" by a previous process died with it.
-  const interrupted = await failInterruptedJobs(db);
-  if (interrupted) app.log.warn(`Marked ${interrupted} interrupted processing job(s) as failed`);
 
   const ttsService = new ElevenLabsTtsService(secretsProvider);
   app.decorate("ttsService", ttsService);
@@ -110,5 +110,26 @@ export const container = fp(async (app: FastifyInstance) => {
   app.decorate("lessonOutputStore", lessonOutputStore);
 
   app.decorate("mondayBoardReader", new MondayBoardReader(secretsProvider));
-  app.decorate("courseAuditChecks", [new OutlineAuditCheck()] as ICourseAuditCheck[]);
+  const courseAuditChecks: ICourseAuditCheck[] = [new OutlineAuditCheck()];
+  app.decorate("courseAuditChecks", courseAuditChecks);
+
+  app.decorate("jobResumers", [
+    new CourseTranslationJobResumer({
+      db,
+      translationService,
+      translationReviewer,
+      termSenseResolver: app.termSenseResolver,
+      nlpService,
+      scriptProofreader: app.scriptProofreader,
+    }),
+    new CourseAudioJobResumer({
+      db,
+      translationService,
+      ttsService,
+      qcService,
+      fileStorageService,
+      voiceSettingsProvider,
+      courseAuditChecks,
+    }),
+  ] as IJobResumer[]);
 });

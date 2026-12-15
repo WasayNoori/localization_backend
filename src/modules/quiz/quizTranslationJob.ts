@@ -3,6 +3,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
 import { processingJobs, type ProcessingJobProgress } from "../../db/schema.js";
 import { JobConflictError, type ProcessingJob } from "../../services/jobs/courseTranslationJob.js";
+import { resumeNotes } from "../../services/jobs/resumeInterruptedJobs.js";
 import type { IQuizCourseContext, IQuizOutputStore, IQuizSource } from "./interfaces.js";
 import { translateQuizQuestions, type TranslateQuizDeps } from "./translateQuizQuestions.js";
 
@@ -73,6 +74,18 @@ export async function startQuizTranslationJob(
     })
     .returning();
 
+  enqueueQuizTranslationJob(deps, job);
+  return job;
+}
+
+/**
+ * Queues an existing job row behind the course's other quiz jobs and runs it
+ * — for a new job and for one resumed after a restart (same row). Stateless,
+ * so a resumed job simply starts over. `review` comes from progress.options.
+ */
+export function enqueueQuizTranslationJob(deps: QuizJobDeps, job: ProcessingJob): void {
+  const courseId = job.targetId;
+  const options = { review: job.progress.options?.review === "true" };
   const previous = courseQueues.get(courseId) ?? Promise.resolve();
   const mine = previous.then(() => runQuizTranslationJob(deps, job, options)).catch(() => {
     // runQuizTranslationJob records its own failure.
@@ -81,7 +94,6 @@ export async function startQuizTranslationJob(
   void mine.finally(() => {
     if (courseQueues.get(courseId) === mine) courseQueues.delete(courseId);
   });
-  return job;
 }
 
 async function runQuizTranslationJob(deps: QuizJobDeps, job: ProcessingJob, options: { review: boolean }): Promise<void> {
@@ -117,9 +129,12 @@ async function runQuizTranslationJob(deps: QuizJobDeps, job: ProcessingJob, opti
       phase: "done",
       stats: { ...result.stats },
       options: { ...progress.options, file: file.path, fileId: file.fileId },
-      notes: result.questions
-        .filter((r) => r.flags.length)
-        .map((r) => ({ lessonId: r.lessonId, note: `QQ ${r.source.qqId ?? "?"}: ${r.flags.join(" · ")}` })),
+      notes: [
+        ...resumeNotes(progress),
+        ...result.questions
+          .filter((r) => r.flags.length)
+          .map((r) => ({ lessonId: r.lessonId, note: `QQ ${r.source.qqId ?? "?"}: ${r.flags.join(" · ")}` })),
+      ],
     };
     await save("completed");
   } catch (err) {

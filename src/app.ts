@@ -3,6 +3,7 @@ import { container } from "./plugins/container.js";
 import { auth } from "./plugins/auth.js";
 import { swaggerDocs } from "./plugins/swagger.js";
 import { routes } from "./routes/index.js";
+import { jobResume } from "./plugins/job-resume.js";
 import { quizModule } from "./modules/quiz/index.js";
 import { mondayOutlineModule } from "./modules/monday-outline/index.js";
 
@@ -17,6 +18,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(quizModule);
   // Detachable module: remove this line and src/modules/monday-outline to take it out.
   await app.register(mondayOutlineModule);
+  // Last: resumes interrupted jobs on ready, once every module has added its resumer.
+  await app.register(jobResume);
 
   return app;
 }

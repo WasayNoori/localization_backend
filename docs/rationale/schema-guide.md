@@ -521,6 +521,12 @@ Box folder (not a clips folder); the course's current folder takes priority.
 `processing_jobs.progress.stats` holds running totals for audio jobs
 (`segmentFiles`, `clips`, `characters`).
 
+`processing_jobs.progress.resumes` (number, optional): times startup resumed
+the job after a restart; capped at 3. Clips jobs (`type = 'generate'`, not
+text-only) record `progress.options.voiceId` when they start running — a
+resume needs the language's current voice to match it. Both are jsonb keys;
+no migration.
+
 ## Ambiguous terms (`ambiguous_terms`, `ambiguous_term_senses`, `segment_term_senses`)
 - `ambiguous_terms`: one row per English word kept out of the glossaries (`term`, unique on `lower(term)`; `active`).
 - `ambiguous_term_senses`: its meanings — `meaning` (English, what Claude chooses from) and `translations` jsonb `{ fr: "onglet", es: "pestaña" }`. A language without a translation gets no instruction for that sense.

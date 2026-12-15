@@ -215,6 +215,8 @@ export interface ProcessingJobProgress {
   options?: Record<string, string>;
   /** Why the job as a whole failed (crash, server restart) — per-lesson errors are in `failed`. */
   error?: string;
+  /** Times a server restart interrupted the job and startup resumed it (see resumeInterruptedJobs). */
+  resumes?: number;
   /** Running totals, e.g. audio jobs: { segmentFiles, clips, characters }. */
   stats?: Record<string, number>;
   /** What the job is doing now, e.g. "proofreading", "scaffolding", "translating". */

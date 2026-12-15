@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { BoxQuizWorkbookStore } from "./BoxQuizWorkbookStore.js";
 import { DbQuizCourseContext } from "./DbQuizCourseContext.js";
 import { MondayQuizSource } from "./MondayQuizSource.js";
+import { QuizJobResumer } from "./QuizJobResumer.js";
 import { QuizWorkbookAuditCheck } from "./QuizWorkbookAuditCheck.js";
 import { quizRoutes } from "./quiz.route.js";
 import type { QuizJobDeps } from "./quizTranslationJob.js";
@@ -22,5 +23,7 @@ export async function quizModule(app: FastifyInstance): Promise<void> {
   };
   // The course audit also checks the quiz workbook is in Box (translated languages).
   app.courseAuditChecks.push(new QuizWorkbookAuditCheck());
+  // Quiz jobs a restart interrupted are resumed at startup (resumeInterruptedJobs).
+  app.jobResumers.push(new QuizJobResumer(deps));
   await app.register(quizRoutes(deps));
 }

@@ -97,7 +97,21 @@ export async function startCourseAudioJob(
     })
     .returning();
 
-  const boxFolderId = course.boxFolderId;
+  enqueueCourseAudioJob(deps, job);
+  return job;
+}
+
+/**
+ * Queues an existing job row behind the course's other audio jobs and runs it
+ * — for a new job and for one resumed after a restart (same row, no conflict
+ * check: the row is the active job). Box folder and text-only kind come from
+ * progress.options, as recorded when the job was created.
+ */
+export function enqueueCourseAudioJob(deps: CourseAudioJobDeps, job: ProcessingJob): void {
+  const courseId = job.targetId;
+  const boxFolderId = job.progress.options?.boxFolderId;
+  if (!boxFolderId) throw new Error(`Job ${job.id} has no boxFolderId in progress.options`);
+  const textOnly = textOnlyOf(job);
   const previous = courseAudioQueues.get(courseId) ?? Promise.resolve();
   const mine = previous.then(() => runCourseAudioJob(deps, job, boxFolderId, textOnly)).catch(() => {
     // runCourseAudioJob records its own failure.
@@ -106,7 +120,12 @@ export async function startCourseAudioJob(
   void mine.finally(() => {
     if (courseAudioQueues.get(courseId) === mine) courseAudioQueues.delete(courseId);
   });
-  return job;
+}
+
+/** The text file a text-only job writes, from its options; null = a clips job. */
+export function textOnlyOf(job: ProcessingJob): TextOnlyFile | null {
+  const o = job.progress.options ?? {};
+  return o.segmentsOnly === "true" ? "segments" : o.scriptOnly === "true" ? "script" : null;
 }
 
 /** The text file a text-only job writes. */
@@ -148,6 +167,12 @@ async function runCourseAudioJob(deps: CourseAudioJobDeps, job: ProcessingJob, b
       await save("completed");
       return;
     }
+
+    // Snapshot the voice the clips are made with: a resume after a restart
+    // only continues if it's still the language's voice (CourseAudioJobResumer).
+    const { voiceId } = await deps.voiceSettingsProvider.getSettings(language);
+    progress = { ...progress, options: { ...progress.options, voiceId } };
+    await save("running");
 
     await generateCourseAudio({ ...deps, clipStore: new BoxClipStore(deps.fileStorageService), boxFolderId, courseFolder: null }, job.targetId, language, {
       beforeLesson: async (lessonId) => {

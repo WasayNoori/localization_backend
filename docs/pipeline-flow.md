@@ -46,8 +46,10 @@ scope is where the job boundary sits:
 (one job per language) — differs from the sketch above in two ways: lessons
 run one at a time (each already makes one DeepL request per segment;
 languages run as separate jobs in parallel), and progress also has
-`skipped` (not parsed / already translated). Startup marks jobs a restart
-interrupted as `failed`. **Not yet built:** course-level parse and generate
+`skipped` (not parsed / already translated). Startup resumes jobs a restart
+interrupted (same job, re-enqueued in creation order; see
+`resumeInterruptedJobs`) — or fails them with a reason (3+ restarts, voice
+changed, unknown type). **Not yet built:** course-level parse and generate
 jobs. Loading + parsing a whole course's scripts is a CLI for now
 (`npm run scripts:load -- <courseId> <folder> --parse`).
 

@@ -865,3 +865,19 @@ says so. Reloading the old script file afterwards still marks the lesson
 changed — fix the source file too. Claude's term-sense decisions for the
 segment are dropped (re-checked); a person's are kept. Course character
 estimates don't count edited segments as remaining audio yet.
+
+## Interrupted jobs are resumed at startup, not failed (2026-12-14)
+Supersedes "Restart = job marked failed" in "Course translation job; local
+output folder in place of Box (interim)". Every job kind (course translate,
+course generate incl. text-only, quiz) already continues by re-running, so
+startup now re-enqueues each pending/running job — same row and id, oldest
+first so each course's queue order holds — instead of failing it. Each kind
+registers an `IJobResumer` in `app.jobResumers` (core in `container.ts`,
+modules in their own plugin, like `courseAuditChecks`), so core never imports
+a module. Runs on `onReady`, after every module registered. Guards: more than
+3 resumes → failed (crash loop); a clips job resumes only if its language
+still has the voice it started with (`progress.options.voiceId`, snapshotted
+when it starts running) — a switched voice would mix two voices in one
+course, so the person restarts it deliberately. Unknown types keep the old
+"Interrupted" failure. Per-run lists (`succeeded`/`failed`/`skipped`, `error`,
+`audit`) are cleared on resume because the run re-checks every lesson.

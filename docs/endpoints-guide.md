@@ -22,8 +22,11 @@ you poll). Returns the `processing_jobs` row as-is: `status`, `progress`
 404 if `jobId` doesn't exist. No service/interface underneath — queries
 `processing_jobs` directly. `status`: `running` → `completed` (nothing
 failed) or `failed` (some lessons failed — `succeeded` still lists the rest;
-or the whole job died: `progress.error`). Jobs left `running` by a server
-restart are marked `failed` at startup with an "Interrupted" `error`.
+or the whole job died: `progress.error`). Jobs left `pending`/`running` by a
+server restart are resumed at startup — same `jobId`, `progress.resumes`
+counted, a "Resumed after a server restart" note — or marked `failed` with the
+reason in `error` (more than 3 resumes, a generate job whose language's voice
+changed, or an unknown job type).
 
 Jobs are created by `POST /courses/:courseId/translations/:lang` (below).
 Course-level parse and audio generate jobs aren't built yet.

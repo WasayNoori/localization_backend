@@ -71,8 +71,17 @@ implementation wired in `container.ts`.
 
 ## To change how a course translation job runs
 Fan-out + resume rule: `src/services/translation/translateCourseLessons.ts`.
-Job row, conflict check, restart recovery:
-`src/services/jobs/courseTranslationJob.ts`.
+Job row, conflict check, queue:
+`src/services/jobs/courseTranslationJob.ts`. Restart recovery: see below.
+
+## To change what happens to jobs after a server restart
+Startup loop, resume cap, failure reasons:
+`src/services/jobs/resumeInterruptedJobs.ts` (run on `onReady` by
+`src/plugins/job-resume.ts`). Per job kind: its `IJobResumer`
+(`CourseTranslationJobResumer`, `CourseAudioJobResumer` — voice check —,
+`modules/quiz/QuizJobResumer`). A new job kind: split its start function
+into insert + `enqueue…Job(deps, job)` and push a resumer into
+`app.jobResumers` (core: `container.ts`; module: its `index.ts`).
 
 ## To change what the script proofreader fixes
 Prompt: `src/services/proofreading/ClaudeScriptProofreader.ts`. What gets

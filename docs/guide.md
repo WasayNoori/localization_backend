@@ -30,6 +30,9 @@ In C# lingo, a per-route hook like `preValidation` is an action filter's `OnActi
 
 Related gotcha: Fastify's default Ajv strips unknown properties instead of rejecting them, even with `additionalProperties: false` — a misspelled field is silently dropped, not a 400.
 
+# Startup work after all plugins load (`onReady`) — job resume
+`app.addHook("onReady", …)` runs once every plugin/module is registered and before `listen` accepts requests — like an `IHostedService.StartAsync` in ASP.NET Core. `src/plugins/job-resume.ts` uses it to resume processing jobs a restart interrupted. It can't live in `container.ts`'s body: modules register their `IJobResumer` (in `app.jobResumers`, a shared list like `courseAuditChecks`) only after the container has run.
+
 ## `src/scripts/` — one-off commands (`npm run glossaries:sync`)
 Plain TS files run with `tsx`, like a .NET console app next to the web
 project: each is its own small composition root (builds the secrets

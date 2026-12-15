@@ -1,7 +1,6 @@
 // src/services/jobs/courseTranslationJob.ts
 import { and, eq, inArray } from "drizzle-orm";
 import type { SegmentGranularity } from "../../db/schema.js";
-import type { Database } from "../../db/client.js";
 import { processingJobs, type ProcessingJobProgress } from "../../db/schema.js";
 import type { INlpService } from "../../interfaces/INlpService.js";
 import type { IScriptProofreader } from "../../interfaces/IScriptProofreader.js";
@@ -16,6 +15,7 @@ import {
 } from "../translation/translateCourseLessons.js";
 import type { TranslateLessonDeps } from "../translation/translateLessonSegments.js";
 import { translateCourseScaffolding } from "../translation/translateScaffolding.js";
+import { resumeNotes } from "./resumeInterruptedJobs.js";
 
 export type ProcessingJob = typeof processingJobs.$inferSelect;
 
@@ -96,6 +96,17 @@ export async function startCourseTranslationJob(
     })
     .returning();
 
+  enqueueCourseTranslationJob(deps, job);
+  return job;
+}
+
+/**
+ * Queues an existing job row behind the course's other translation jobs and
+ * runs it — for a new job and for one resumed after a restart (same row, no
+ * conflict check: the row is the active job).
+ */
+export function enqueueCourseTranslationJob(deps: CourseTranslationJobDeps, job: ProcessingJob): void {
+  const courseId = job.targetId;
   const previous = courseQueues.get(courseId) ?? Promise.resolve();
   const mine = previous.then(() => runCourseTranslationJob(deps, job)).catch(() => {
     // runCourseTranslationJob records its own failure.
@@ -104,7 +115,6 @@ export async function startCourseTranslationJob(
   void mine.finally(() => {
     if (courseQueues.get(courseId) === mine) courseQueues.delete(courseId);
   });
-  return job;
 }
 
 async function runCourseTranslationJob(deps: CourseTranslationJobDeps, job: ProcessingJob): Promise<void> {
@@ -113,7 +123,7 @@ async function runCourseTranslationJob(deps: CourseTranslationJobDeps, job: Proc
   const mode = (job.progress.options?.mode as CourseTranslationMode | undefined) ?? "missing";
   const proofread = job.progress.options?.proofread === "true";
   const parseType = job.progress.options?.parseType as SegmentGranularity | undefined;
-  let progress: ProcessingJobProgress = { ...job.progress, notes: [], review: [] };
+  let progress: ProcessingJobProgress = { ...job.progress, notes: resumeNotes(job.progress), review: [] };
   const save = (status: string) =>
     db.update(processingJobs).set({ progress, status, updatedAt: new Date() }).where(eq(processingJobs.id, job.id));
 
@@ -126,7 +136,7 @@ async function runCourseTranslationJob(deps: CourseTranslationJobDeps, job: Proc
       ...progress,
       stats: { proofread: prep.proofread, fixesApplied: prep.fixesApplied, parsed: prep.parsed },
       review: prep.review,
-      notes: prep.issues.map((i) => ({ lessonId: i.lessonId, note: i.issue })),
+      notes: [...resumeNotes(job.progress), ...prep.issues.map((i) => ({ lessonId: i.lessonId, note: i.issue }))],
     };
 
     // 1b. Ambiguous terms: decide the sense per segment (Claude; undecided only) so
@@ -182,24 +192,4 @@ async function runCourseTranslationJob(deps: CourseTranslationJobDeps, job: Proc
     await save("failed");
     throw err;
   }
-}
-
-/**
- * Jobs run in-process, so a restart kills them mid-way. Called at startup:
- * any job still pending/running is marked failed with a reason. Re-running a
- * course translation with mode "missing" continues where it stopped.
- */
-export async function failInterruptedJobs(db: Database): Promise<number> {
-  const stuck = await db.select().from(processingJobs).where(inArray(processingJobs.status, ["pending", "running"]));
-  for (const job of stuck) {
-    await db
-      .update(processingJobs)
-      .set({
-        status: "failed",
-        progress: { ...job.progress, error: "Interrupted: the server restarted while this job was running. Start it again to continue." },
-        updatedAt: new Date(),
-      })
-      .where(eq(processingJobs.id, job.id));
-  }
-  return stuck.length;
 }
