@@ -134,6 +134,10 @@ the routes are added to /Routes/ folder. For example tts-route.ts.  They are all
 
 ### Key Vault Changes
 When going live: set SECRETS_PROVIDER=azure-key-vault and KEY_VAULT_URL=https://<vault>.vault.azure.net/ â no code changes needed, DefaultAzureCredential picks up managed identity in Azure.
+- App Service: enable system-assigned managed identity; grant it *Key Vault Secrets User* on AIFastAPI.
+- Vault must hold every logical name in `.secrets.local.example.json`, either as-is or via `src/config/key-vault-names.ts`.
+- Check: `az keyvault secret list --vault-name AIFastAPI --query [].name -o tsv`
+- Full steps: `docs/azure-keyvault-setup.md`
 
 ### Authorizations
 auth.ts blocks all except the ones that are explicitly exempt such as health.

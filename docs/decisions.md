@@ -922,3 +922,21 @@ proxy means dev and production see identical paths. Swagger moved to
 moved into this repo": the backend's active lockfile is `pnpm-lock.yaml`
 (`package-lock.json` is stale since 2026-10), so both apps use pnpm; root
 `pnpm-workspace.yaml` now answers pnpm's esbuild build-script prompt.
+
+## Monday key mapped; missing vault secrets get the logical name (2026-12-15)
+Extends "Key Vault names mapped in one file": `monday-api-key` →
+`Monday-API-Token` (already in AIFastAPI). Secrets the vault doesn't hold
+yet (`api-key`, `database-url`, `box-client-id`, `box-client-secret`,
+`box-enterprise-id`) are added under their logical names, so they need no
+mapping entry.
+
+## This app's own vault secrets are prefixed `Localization-` (2026-12-15)
+Supersedes the "added under their logical names" part of the previous
+entry: in the shared AIFastAPI vault, a bare `api-key` or `database-url`
+says nothing about which app owns it. `api-key`, `database-url` and the
+three `box-*` app credentials map to `Localization-API-Key`,
+`Localization-Database-Url`, `Localization-Box-Client-Id`,
+`Localization-Box-Client-Secret`, `Localization-Box-Enterprise-Id`. Chosen
+over a dedicated vault: the third-party keys (DeepL, Claude, ElevenLabs,
+Monday) stay shared with one copy to rotate, and no multi-vault provider is
+needed. Revisit if access isolation (other apps can read the DB URL) matters.
