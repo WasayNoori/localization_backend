@@ -23,6 +23,8 @@ import { ClaudeScriptProofreader } from "../services/proofreading/ClaudeScriptPr
 import { createDbClient, type Database } from "../db/client.js";
 import { buildSecretsProvider } from "./secrets-provider.js";
 import type { IJobResumer } from "../interfaces/IJobResumer.js";
+import type { IRequestAuthenticator } from "../interfaces/IRequestAuthenticator.js";
+import { ApiKeyAuthenticator } from "../services/auth/ApiKeyAuthenticator.js";
 import { CourseTranslationJobResumer } from "../services/jobs/CourseTranslationJobResumer.js";
 import { CourseAudioJobResumer } from "../services/jobs/CourseAudioJobResumer.js";
 import type { ILessonOutputStore } from "../interfaces/ILessonOutputStore.js";
@@ -65,6 +67,8 @@ declare module "fastify" {
     courseAuditChecks: ICourseAuditCheck[];
     /** Resume jobs a restart interrupted, one per job kind; modules add theirs (see plugins/job-resume.ts). */
     jobResumers: IJobResumer[];
+    /** Tried in order by plugins/auth.ts; the API key here, modules add theirs (local-auth: session cookie). */
+    authenticators: IRequestAuthenticator[];
     // decorate with concrete service implementations as they're built, ...
   }
 }
@@ -78,6 +82,7 @@ export const container = fp(async (app: FastifyInstance) => {
     secretsProvider.getSecret("database-url"),
   ]);
   app.decorate("secrets", { apiKey, databaseUrl } satisfies Secrets);
+  app.decorate("authenticators", [new ApiKeyAuthenticator(apiKey)] as IRequestAuthenticator[]);
 
   const db = createDbClient(databaseUrl);
   app.decorate("db", db);

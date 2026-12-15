@@ -554,3 +554,35 @@ export const segmentTermSenses = pgTable(
     termIdx: index("segment_term_senses_term_id_idx").on(table.termId),
   })
 );
+
+// Interim logins (modules/local-auth) until Entra ID: a handful of users,
+// passwords set by the admin. See docs/decisions.md ("Interim local logins").
+// Dropped together with the module when Entra ID replaces it.
+export const appUsers = pgTable("app_users", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  // Stored lowercase; login is case-insensitive.
+  username: text("username").notNull().unique(),
+  // "scrypt$N$r$p$<salt b64>$<hash b64>" — see modules/local-auth/passwords.ts.
+  passwordHash: text("password_hash").notNull(),
+  // 'admin' (manages logins; created by the CLI only) | 'user'.
+  role: text("role").notNull().default("user"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  passwordChangedAt: timestamp("password_changed_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Server-side sessions: deleting a user or resetting a password ends theirs at once.
+export const appSessions = pgTable(
+  "app_sessions",
+  {
+    // sha256 (hex) of the cookie token — the token itself is never stored.
+    id: text("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    userIdx: index("app_sessions_user_id_idx").on(table.userId),
+  })
+);

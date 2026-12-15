@@ -535,3 +535,12 @@ no migration.
 
 ## `segment_translations.length_warning`
 Text, null = ok. Set when the translation still looked truncated (shorter than 75% of the English) after the length-check retries. Audio generation refuses such a row; the course translation's "missing" mode re-translates it; any successful re-translation clears it.
+
+## `app_users`, `app_sessions` (local-auth module, interim)
+Logins until Entra ID; dropped with the module. `app_users`: `username`
+(unique, lowercase), `password_hash` (`scrypt$N$r$p$salt$hash`), `role`
+(`admin` | `user`), `created_at`, `password_changed_at`. `app_sessions`: `id`
+= sha256 of the cookie token (the token itself is never stored), `user_id`
+(FK, cascade delete — removing a login ends its sessions), `expires_at`.
+Server-side rows rather than a JWT so remove/reset take effect at once.
+Migration `0019_local_auth`.

@@ -73,7 +73,9 @@ In C#/.NET terms: `container.ts` is the equivalent of ASP.NET Core's DI
 container / composition root (`Program.cs` service registration).
 `plugins/auth.ts` is the equivalent of ASP.NET Core middleware — it
 registers an `onRequest` hook, the same pipeline position as a
-middleware/filter.
+middleware/filter. It tries each `IRequestAuthenticator` in
+`app.authenticators` (API key; session cookie from `modules/local-auth`) and
+sets `request.user`.
 
 ---
 

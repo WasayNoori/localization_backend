@@ -4,6 +4,8 @@ export async function healthRoute(app: FastifyInstance) {
   app.get(
     "/health",
     {
+      // No login: Azure's health probe calls it.
+      config: { public: true },
       schema: {
         description: "Liveness check — always returns { status: \"ok\" }, no dependencies checked.",
         tags: ["health"],

@@ -12,6 +12,29 @@ Per endpoint, cover:
 - Which service function/interface it calls underneath
 - Notable edge cases (e.g. partial failure behavior for fan-out endpoints)
 
+**Auth (every endpoint):** a session cookie from `POST /auth/login` (browser)
+or the `x-api-key` header (scripts, Postman, Swagger; acts as admin) — else
+`401`. Exceptions (`config: { public: true }`): `GET /health`,
+`POST /auth/login`, `POST /auth/logout`, `/docs`.
+
+---
+
+## Logins — `/auth/*`, `/users` (local-auth module, interim until Entra ID)
+
+Sync, DB only (`src/modules/local-auth/localUsers.ts`).
+- `POST /auth/login` `{ username, password }` → `200 { user }` + HttpOnly
+  `loc_session` cookie (7 days). `401` wrong username or password (one
+  message for both); `429` after 5 wrong passwords for a username (15 min,
+  in-memory).
+- `POST /auth/logout` → `204`, ends the session, clears the cookie.
+- `GET /auth/me` → `{ id, username, role }` (`admin` | `user`).
+- Admin only (`403` otherwise): `GET /users`; `POST /users { username,
+  password? }` → `201 { user, password }` (role `user`; no password =
+  generated; shown this once); `POST /users/:id/reset-password { password? }`
+  → `{ username, password }`, ends their sessions; `DELETE /users/:id` →
+  `204` (`403` for admins — the CLI handles those). CLI: `npm run
+  users:create -- <username> [--admin] [--reset] [--delete]`.
+
 ---
 
 ## `GET /jobs/:jobId`

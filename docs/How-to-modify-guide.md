@@ -151,3 +151,17 @@ Why this over alternatives:
 - Team-specific defaults (glossary, voice ID, etc.) can be keyed off the caller's `appid`/`azp` claim in the validated token, so consumers just call the endpoint and get results without passing config each time.
 
 Implementation deferred until this is actually needed.
+
+## To add, reset or remove a login / change who is admin
+UI: `/settings/users` (admin). CLI (admins too): `npm run users:create --
+<username> [--admin] [--reset] [--delete]` (`src/scripts/create-user.ts`).
+Logic: `src/modules/local-auth/localUsers.ts`; session length, lockout:
+`SESSION_DAYS`, `loginThrottle.ts`.
+
+## To make a route need no login, or admin only
+`config: { public: true }` / `preHandler: requireAdmin` (from
+`src/plugins/auth.ts`) in the route options.
+
+## To switch to Entra ID (Azure AD)
+`src/modules/local-auth/README.md` — new `IRequestAuthenticator`, swap the
+module line in `src/app.ts`. Frontend: `/login` page and `src/lib/api/auth.ts`.

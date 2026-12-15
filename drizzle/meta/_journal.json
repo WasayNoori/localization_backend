@@ -134,6 +134,13 @@
       "when": 1796255966950,
       "tag": "0018_segment_text_edited",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797283836044,
+      "tag": "0019_local_auth",
+      "breakpoints": true
     }
   ]
 }
