@@ -16,14 +16,15 @@ declare module "fastify" {
 /**
  * Every request must be authenticated by one of `app.authenticators` (API key
  * from container.ts; session cookie from modules/local-auth) — except
- * /docs and routes with `config: { public: true }`. Like an ASP.NET Core
+ * routes with `config: { public: true }`. Registered inside the /api scope
+ * (app.ts), so the frontend's files and Swagger (/api/docs) aren't gated. Like an ASP.NET Core
  * authentication middleware with several schemes plus [AllowAnonymous].
  */
 export const auth = fp(async (app: FastifyInstance) => {
   app.decorateRequest("user", null);
 
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
-    if (request.url.startsWith("/docs") || request.routeOptions.config?.public) return;
+    if (request.routeOptions.config?.public) return;
 
     for (const authenticator of app.authenticators) {
       const user = await authenticator.authenticate(request);

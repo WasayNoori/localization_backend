@@ -909,3 +909,16 @@ commit. Kept as two independent apps — each with its own `package.json`,
 lockfile and package manager (root npm, `front-end/` pnpm) — rather than a
 workspace, so neither app's install or build changed. Doc and comment
 references to "localization_backend" now point at repo-root paths.
+
+## One origin: the backend serves the frontend at `/`, the API under `/api` (2026-12-15)
+The SvelteKit console is built with `adapter-static` (SPA, `fallback:
+'index.html'`) and served by the Fastify app itself (`@fastify/static`,
+`src/plugins/frontend.ts`); every API route moved under `/api`. Chosen over
+two App Services behind Front Door/Application Gateway: one deploy, one
+origin for the login cookie, no CORS, no extra Azure resource — fine for ~5
+users. Moving the routes rather than keeping the Vite-style "strip `/api`"
+proxy means dev and production see identical paths. Swagger moved to
+`/api/docs`; the health probe is `/api/health`. Correction to "Frontend
+moved into this repo": the backend's active lockfile is `pnpm-lock.yaml`
+(`package-lock.json` is stale since 2026-10), so both apps use pnpm; root
+`pnpm-workspace.yaml` now answers pnpm's esbuild build-script prompt.

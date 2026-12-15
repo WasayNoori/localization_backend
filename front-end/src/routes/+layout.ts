@@ -1,6 +1,6 @@
 // Client-rendered app: every page loads from the backend through the
-// browser (dev proxy / API base URL), which a server render couldn't reach.
-// Also matches the leaning deployment target (static hosting).
+// browser (/api), which a server render couldn't reach. Built as static
+// files (adapter-static, fallback index.html) that the backend serves at /.
 import { error, redirect } from '@sveltejs/kit';
 import { ApiError } from '$lib/api/api-client';
 import { getMe } from '$lib/api/auth';

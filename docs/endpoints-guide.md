@@ -12,10 +12,14 @@ Per endpoint, cover:
 - Which service function/interface it calls underneath
 - Notable edge cases (e.g. partial failure behavior for fan-out endpoints)
 
+**Paths:** every endpoint below lives under `/api` (e.g. `GET /api/courses`);
+paths here omit the prefix. Swagger UI: `/api/docs`. `/` and every other
+non-`/api` path is the frontend.
+
 **Auth (every endpoint):** a session cookie from `POST /auth/login` (browser)
 or the `x-api-key` header (scripts, Postman, Swagger; acts as admin) — else
 `401`. Exceptions (`config: { public: true }`): `GET /health`,
-`POST /auth/login`, `POST /auth/logout`, `/docs`.
+`POST /auth/login`, `POST /auth/logout` (and Swagger, `/api/docs`).
 
 ---
 

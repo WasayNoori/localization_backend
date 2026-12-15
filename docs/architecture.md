@@ -132,8 +132,8 @@ until LCMS exists as the real conduit.
 ## 5. Diagram
 
 ```
-Frontend (SvelteKit, front-end/)
-   │
+Frontend (SvelteKit, front-end/) — static files served at / by the Main API
+   │  /api/*
    ▼
 Main API (TS/Fastify)
    │

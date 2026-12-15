@@ -1,4 +1,4 @@
-import adapter from '@sveltejs/adapter-auto';
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
@@ -11,24 +11,19 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 
-			// adapter-auto only supports some environments, see https://svelte.dev/docs/kit/adapter-auto for a list.
-			// If your environment is not supported, or you settled on a specific environment, switch out the adapter.
-			// See https://svelte.dev/docs/kit/adapters for more information about adapters.
-			adapter: adapter()
+			// Static build (front-end/build), served at / by the backend (src/plugins/frontend.ts).
+			// Client-rendered app (ssr = false): every page is index.html, the fallback.
+			adapter: adapter({ fallback: 'index.html' })
 		})
 	],
 
 	server: {
-		// The backend (repo root) has no CORS plugin, so browser fetches to
-		// localhost:3000 get blocked. Every API call goes through one `/api`
-		// prefix that the dev server proxies (prefix stripped) — in dev
-		// PUBLIC_API_BASE_URL=/api (see .env). One prefix instead of one per
-		// backend resource, because backend paths like /courses collide with
-		// this app's own page routes.
+		// Dev only: the API lives under /api on the backend (src/config/http.ts), as it does
+		// in production where the backend also serves this app — so the proxy passes the
+		// path through unchanged and the browser sees one origin (the login cookie needs it).
 		proxy: {
 			'/api': {
-				target: 'http://localhost:3000',
-				rewrite: (path) => path.replace(/^\/api/, '')
+				target: 'http://localhost:3000'
 			}
 		}
 	}

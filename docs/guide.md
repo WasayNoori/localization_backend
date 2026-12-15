@@ -18,10 +18,22 @@ watch for).
 One repo, two apps, like a .sln with two projects: the Fastify API at the root
 (`src/`, `drizzle/`, `docs/`, npm scripts in the root `package.json`) and the
 SvelteKit console in `front-end/` (own `package.json`, pnpm, `node_modules`,
-`.gitignore`, `CLAUDE.md`). Run each from its own folder: `npm run dev` at the
+`.gitignore`, `CLAUDE.md`). Run each from its own folder: `pnpm dev` at the
 root, `pnpm dev` in `front-end/` (its `/api` proxy targets localhost:3000).
 `docs/` covers both; frontend-only notes stay in `front-end/CLAUDE.md` and
 `front-end/Docs/`.
+
+# One server, two halves: `/api` and the static frontend (`app.ts`)
+Deployed, one Fastify process serves both. `app.register(api, { prefix: "/api" })`
+is ASP.NET Core's `MapGroup("/api")`: every API route sits in that encapsulated
+scope, and the auth hook registered inside it gates only those routes — not the
+frontend's files and not Swagger (`/api/docs`, registered outside the scope).
+`plugins/frontend.ts` is `UseStaticFiles` + `MapFallbackToFile("index.html")`:
+`@fastify/static` serves `front-end/build` (`FRONTEND_DIR`), hashed
+`_app/immutable/*` files cached for a year, everything else `no-cache`; any
+unknown GET without a file extension gets `index.html` so client-side routes
+like `/courses/25Sim` work on reload; unknown `/api/*` paths get a JSON 404.
+No build folder (local dev) → API only, and Vite serves the frontend.
 
 # Plugins
 In C# Lingo, Plusins is a combination of Program.cs service registration plus Middleware for auth services. 

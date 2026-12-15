@@ -28,19 +28,21 @@ below). Build the real thing incrementally: no throwaway component/route
 names that will get renamed later.
 
 ## Backend
-Running locally at `http://localhost:3000`. Base URL should live in one
-place (env var or config module) — never hardcoded per call site, since
-this will change when the API gets deployed.
+The backend (repo root) serves its API under `/api` and, deployed, also
+serves this app's static build at `/` (`src/plugins/frontend.ts`) — one
+origin. Locally it runs at `http://localhost:3000`. The base URL lives in
+one place (`PUBLIC_API_BASE_URL=/api`) — never hardcoded per call site.
 
 ## Stack
 - Svelte 5 (runes), SvelteKit, TypeScript (strict, via `sv create`)
-- All API calls go through one `/api` prefix: in dev `PUBLIC_API_BASE_URL=/api`
-  and the Vite dev server proxies `/api/*` to `localhost:3000` with the
-  prefix stripped (`vite.config.ts`, `server.proxy`) — the backend (repo
-  root) has no CORS plugin. One prefix rather than one per resource because
-  backend paths like `/courses` collide with this app's page routes. Once
-  deployed, keep `PUBLIC_API_BASE_URL=/api` and route `/api/*` to the
-  backend on the same origin (prefix stripped) — the login cookie needs it.
+- All API calls go through one `/api` prefix (`PUBLIC_API_BASE_URL=/api`),
+  which is where the backend's routes live. In dev the Vite server proxies
+  `/api/*` to `localhost:3000` unchanged (`vite.config.ts`); the backend has
+  no CORS plugin and doesn't need one. One prefix rather than one per
+  resource because backend paths like `/courses` collide with this app's
+  page routes.
+- Built with `adapter-static` (`fallback: 'index.html'`, `ssr = false`) into
+  `build/`; `pnpm build` here, or `pnpm run build:all` at the repo root.
 - No state management library — page data comes from `+page.ts` `load`
   functions; actions reload with `invalidateAll()`.
 - Shared design tokens + button/card styles: `src/lib/styles/tokens.css`.

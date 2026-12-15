@@ -138,7 +138,7 @@ When going live: set SECRETS_PROVIDER=azure-key-vault and KEY_VAULT_URL=https://
 ### Authorizations
 auth.ts blocks all except the ones that are explicitly exempt such as health.
 
-Current auth is a single shared `x-api-key` (static string compare against `app.secrets.apiKey`). This is a placeholder, not the long-term design.
+Current auth: interim local logins (session cookie, `src/modules/local-auth`) plus the shared `x-api-key` for scripts — see "To switch to Entra ID" below.
 
 **Decision (not yet implemented):** move to Entra ID (Azure AD) App Registrations using the client-credentials flow, for both expected consumer types:
 - Service-to-service (main usage) — another backend calling this API directly.
@@ -165,3 +165,9 @@ Logic: `src/modules/local-auth/localUsers.ts`; session length, lockout:
 ## To switch to Entra ID (Azure AD)
 `src/modules/local-auth/README.md` — new `IRequestAuthenticator`, swap the
 module line in `src/app.ts`. Frontend: `front-end/src/routes/login/` and `front-end/src/lib/api/auth.ts`.
+
+## To change how the frontend is served, or the `/api` prefix
+Prefix: `src/config/http.ts` (also `PUBLIC_API_BASE_URL` in `front-end/.env`).
+Static files, cache headers, SPA fallback: `src/plugins/frontend.ts`; build
+folder: `FRONTEND_DIR` (`src/config/env.ts`). Frontend build output:
+`adapter-static` in `front-end/vite.config.ts`.

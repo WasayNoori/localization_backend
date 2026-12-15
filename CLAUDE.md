@@ -49,10 +49,13 @@ SvelteKit (frontend console).
 
 ## Repo layout
 
-- Repo root = the Fastify API (`src/`, `drizzle/`, `docs/`; npm).
+- Repo root = the Fastify API (`src/`, `drizzle/`, `docs/`; pnpm). All API
+  routes live under `/api` (`src/config/http.ts`); the same server serves
+  the frontend's static build at `/` (`src/plugins/frontend.ts`).
 - `front-end/` = the SvelteKit console (own `package.json`, pnpm, and its
-  own `front-end/CLAUDE.md` for frontend conventions). Run it from that
-  folder; it reaches the API through the `/api` proxy.
+  own `front-end/CLAUDE.md` for frontend conventions). In dev run it from
+  that folder (Vite proxies `/api` to the backend); `pnpm run build:all`
+  at the root builds both.
 - `docs/` covers both apps. An endpoint change and the UI change that uses
   it go in the same task.
 
