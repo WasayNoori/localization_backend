@@ -164,4 +164,4 @@ Logic: `src/modules/local-auth/localUsers.ts`; session length, lockout:
 
 ## To switch to Entra ID (Azure AD)
 `src/modules/local-auth/README.md` — new `IRequestAuthenticator`, swap the
-module line in `src/app.ts`. Frontend: `/login` page and `src/lib/api/auth.ts`.
+module line in `src/app.ts`. Frontend: `front-end/src/routes/login/` and `front-end/src/lib/api/auth.ts`.

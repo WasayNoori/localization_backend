@@ -31,6 +31,6 @@ fresh file.
 ## Plugging in / taking out
 - In: `await app.register(quizModule)` in `src/app.ts` — the module wires its own dependencies from services the
   app already exposes (translation, reviewer, Box, secrets, db). No other code imports from this folder.
-- Out: delete this folder and that line (its audit check goes with it) (frontend: `src/lib/modules/quiz` and its line on the course page).
+- Out: delete this folder and that line (its audit check goes with it) (frontend: `front-end/src/lib/modules/quiz` and its line on the course page).
   `courses.monday_board_id` stays — it's general course data. The shared reviewer's `quizQuestion`/`quizAnswer`
   kinds are harmless leftovers.

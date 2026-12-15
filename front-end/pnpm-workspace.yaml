@@ -1,0 +1,4 @@
+# Makes front-end/ its own pnpm root: without this, pnpm commands run here
+# resolve to the repo root's pnpm-workspace.yaml (the backend) instead.
+packages:
+  - .

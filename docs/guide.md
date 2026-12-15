@@ -14,6 +14,15 @@ watch for).
 
 
 
+# Repo layout — backend at the root, frontend in `front-end/`
+One repo, two apps, like a .sln with two projects: the Fastify API at the root
+(`src/`, `drizzle/`, `docs/`, npm scripts in the root `package.json`) and the
+SvelteKit console in `front-end/` (own `package.json`, pnpm, `node_modules`,
+`.gitignore`, `CLAUDE.md`). Run each from its own folder: `npm run dev` at the
+root, `pnpm dev` in `front-end/` (its `/api` proxy targets localhost:3000).
+`docs/` covers both; frontend-only notes stay in `front-end/CLAUDE.md` and
+`front-end/Docs/`.
+
 # Plugins
 In C# Lingo, Plusins is a combination of Program.cs service registration plus Middleware for auth services. 
 

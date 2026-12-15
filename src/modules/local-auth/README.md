@@ -15,7 +15,7 @@ Username/password logins for a handful of people until IT sets up Entra ID
    it to `AuthUser` (`role` from an app role or group).
 2. Register it instead of this module in `app.ts`; delete this folder and
    `src/scripts/create-user.ts`; drop `app_sessions` and `app_users`.
-3. Frontend: replace the login page and `src/lib/api/auth.ts`.
+3. Frontend: replace `front-end/src/routes/login/` and `front-end/src/lib/api/auth.ts`.
 
 Core (`plugins/auth.ts`, `requireAdmin`, `request.user`) and every other
 route stay as they are.

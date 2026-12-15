@@ -13,4 +13,4 @@ you trigger, not a sync (the BI app may own course metadata later).
 
 Endpoint: `POST /courses/:courseId/import/monday?dryRun=true|false`.
 Uses the shared `IMondayBoardReader` (`app.mondayBoardReader`).
-To remove: delete this folder and its line in `src/app.ts` (frontend: the "Monday board" mode on the Import page).
+To remove: delete this folder and its line in `src/app.ts` (frontend: `front-end/src/lib/modules/monday-outline` and the "Monday board" mode on the Import page).

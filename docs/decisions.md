@@ -900,3 +900,12 @@ app can't lock itself out. The `x-api-key` header stays for scripts, Postman
 and Swagger (acts as admin) but was removed from the frontend bundle, where
 anyone could read it. Lockout (5 wrong passwords → 15 min) is in-memory, per
 username — fine for one App Service instance.
+
+## Frontend moved into this repo as `front-end/` (2026-12-14)
+The SvelteKit console (was the separate LocalizationFrontEnd repo) now lives
+in `front-end/`: frontend and API ship together to one origin (the login
+cookie depends on it), and an endpoint change plus its UI change become one
+commit. Kept as two independent apps — each with its own `package.json`,
+lockfile and package manager (root npm, `front-end/` pnpm) — rather than a
+workspace, so neither app's install or build changed. Doc and comment
+references to "localization_backend" now point at repo-root paths.

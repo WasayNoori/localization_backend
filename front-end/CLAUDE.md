@@ -1,0 +1,147 @@
+# Project: [App Name] — Localization Pipeline Frontend
+
+## What this is
+Svelte frontend for the localization pipeline backend (separate Fastify/TS
+API + repo). This app calls that API; it does not implement business logic,
+touch the database, or hold any secrets (DeepL/ElevenLabs/Box/Azure Key
+Vault keys stay server-side, behind ISecretsProvider, in the API project).
+
+## Current state
+The localization console, built from the "Localization Console" design:
+- `/courses` — course list (Released/Draft filter in `?status=`, search,
+  audio-ready % per language). `/` redirects here.
+- `/courses/[courseId]` — sections → lessons, stage, per-language chips,
+  parse and lesson-level translation requests. `?lang=` shows translated
+  titles/descriptions under the English (Claude's flags in red;
+  `&flagged=1` shows only flagged items); the "Course scaffolding" panel
+  runs the scaffolding command per language (Translate missing /
+  Re-translate all). Workflow: glossary → scaffolding → review flags → scripts.
+- `/courses/[courseId]/lessons/[lessonId]?lang=fr` (`?lang=en` = English tab, audio only) — segments side by side
+  with translations, status, audio playback, per-segment and multi-select
+  actions.
+- `/courses/import` — import from JSON: course structure (full course) or
+  scripts only; Preview (`?dryRun=true`) → Confirm → "Parse N lessons".
+- `/tools/tts-test` — the original `POST /tts/test` test form.
+Client-rendered (`ssr = false` in `src/routes/+layout.ts`): data loads in
+the browser through the API base URL. Auth is still the dummy dev key (see
+below). Build the real thing incrementally: no throwaway component/route
+names that will get renamed later.
+
+## Backend
+Running locally at `http://localhost:3000`. Base URL should live in one
+place (env var or config module) — never hardcoded per call site, since
+this will change when the API gets deployed.
+
+## Stack
+- Svelte 5 (runes), SvelteKit, TypeScript (strict, via `sv create`)
+- All API calls go through one `/api` prefix: in dev `PUBLIC_API_BASE_URL=/api`
+  and the Vite dev server proxies `/api/*` to `localhost:3000` with the
+  prefix stripped (`vite.config.ts`, `server.proxy`) — the backend (repo
+  root) has no CORS plugin. One prefix rather than one per resource because
+  backend paths like `/courses` collide with this app's page routes. Once
+  deployed, keep `PUBLIC_API_BASE_URL=/api` and route `/api/*` to the
+  backend on the same origin (prefix stripped) — the login cookie needs it.
+- No state management library — page data comes from `+page.ts` `load`
+  functions; actions reload with `invalidateAll()`.
+- Shared design tokens + button/card styles: `src/lib/styles/tokens.css`.
+  Target languages: `src/lib/config/languages.ts` (the one place to add one).
+
+## Auth (interim local logins, until Entra ID)
+Username/password login (`/login`) against the backend's local-auth module
+(`src/modules/local-auth`, repo root); the session is an HttpOnly cookie the
+browser sends itself — no key or token in frontend code, and the API key
+must never come back here. `+layout.ts` loads the user (`GET /auth/me`) and
+redirects to `/login` on 401; `apiFetch` does the same mid-session. Admins
+get `/settings/users` (create/reset/remove logins). Calls live in
+`src/lib/api/auth.ts`. Entra ID later replaces the login page and `auth.ts`;
+pages read only `data.user`.
+
+## API contract
+`POST /tts/test` — request body per `docs/endpoints-guide.md` /
+`src/routes/tts-test.route.ts` (repo root). Response is
+**raw audio bytes** (`Content-Type` from ElevenLabs, e.g. `audio/mpeg`),
+not JSON — the ElevenLabs `requestId` comes back in the `x-request-id`
+response header, not the body. Errors are JSON: `502 {error, message}`.
+As more endpoints get wired up, treat endpoints-guide.md as the source of
+truth; if something's missing there, flag it rather than assuming a shape.
+
+## Product rules (settled in the backend — follow them in the UI)
+- **Request scope is explicit.** Translation/audio requests are made at
+  **course, lesson, or segment** level; every request carries its scope.
+  One request dialog serves all three — it never infers scope.
+- **Sync vs async follows the backend.** Lesson- and segment-level calls
+  are synchronous: await the result, then refresh. Course-level calls
+  return a `processing_jobs` id: show progress and poll `GET /jobs/:jobId`
+  every 2–3 s until `completed`/`failed`. Don't make these uniform.
+- **Never hide partial failure.** Responses carry per-segment `errors[]`,
+  `audioStale[]`, `needsReparse[]`, and job `progress.failed`. Show them;
+  never collapse a partial success into "Done".
+- **Destructive actions confirm.** Re-parse (wipes a lesson's translations
+  and audio) and `force` / "Regenerate everything" need a confirm that says
+  what is lost.
+- **Translation and audio are separate steps.** Translating (lesson or
+  segment) never regenerates audio; regenerating audio is its own action.
+
+## Backend endpoints the UI will use
+Source of truth stays `docs/endpoints-guide.md` (repo root).
+
+| UI action | Endpoint |
+|---|---|
+| Course list (status, counts, coverage) | `GET /courses` |
+| Course structure + per-lesson coverage | `GET /courses/:courseId` |
+| Lesson segments in one language | `GET /lessons/:lessonId/localizations/:lang` |
+| Play a clip | `GET /clips/:clipId/audio` (fetched with the session cookie, played from a blob URL) |
+| Parse / re-parse a lesson | `POST /lessons/:lessonId/parse` |
+| Import course structure (+ preview) | `POST /courses/import` (`?dryRun=true`) |
+| Upload scripts only (+ preview) | `PUT /courses/:courseId/scripts` (`?dryRun=true`) |
+| Scaffolding: course name, section titles, lesson names/descriptions (DeepL + Claude flags) | `POST /courses/:courseId/scaffolding/translations/:lang` (`mode: missing\|all`) |
+| Translate lesson / selected segments | `POST /lessons/:lessonId/translations/:lang` (`segmentIds?`) |
+| Audio for a lesson (fills missing; `force` = all) | `POST /lessons/:lessonId/localizations/:lang/generate` |
+| Regenerate one segment's audio | same, with `segmentId` + `force` |
+| Retranslate one segment | `POST /segments/:segmentId/translations/:lang/retranslate` |
+| Voice test | `POST /tts/test` |
+
+Lesson-level request actions are composed in
+`src/lib/localization/lesson-request.ts` (translate all / generate missing
+audio / re-translate + regenerate all).
+
+**Interim exception (logged in the backend's `docs/decisions.md`):** until
+the course-level parse job exists, "Parse N lessons" calls the lesson parse
+endpoint one lesson at a time (`src/lib/localization/parse-lessons.ts`,
+`parse-lessons-panel.svelte`) — only for lessons with a script and no
+segments. Re-parsing a parsed lesson stays per lesson, with a confirm.
+Replace with the job + polling when `POST /courses/:courseId/parse` lands.
+
+**Not in the backend yet** — flag, don't fake with hardcoded data:
+course-level generate and parse (the job runner). The "Request course translation"
+button is disabled with a note until it exists; when it lands, poll
+`GET /jobs/:jobId`. Course status is set via `POST /courses/import` until
+the BI app feeds it.
+
+## UI conventions
+- Reference design: the "Localization Console" prototype (Claude
+  artifact) — course list, course page, lesson page, request dialog, job
+  banner. Match its layout and vocabulary, not its prototype code.
+- Status labels (exact): course **Released / Draft**; segment **Audio ready
+  / Translated / QC failed / Not translated**; lesson **Parsed · n segments
+  / Script loaded · not parsed / No script**. English lesson tab: "No audio"
+  in place of "Translated". Never color alone — always a
+  text label, and colors that must differ also differ in lightness.
+- Selected target language lives in the URL (`?lang=fr`), not component
+  state. Show codes uppercase (`FR`), send lowercase (`fr`); set `lang` on
+  elements holding translated text.
+- Real `<button>`, `<a href>`, `<input>` + `<label>`; `aria-label` on
+  icon-only buttons; visible focus ring; text contrast ≥ 4.5:1.
+
+## Conventions
+- kebab-case file names, matching component/export names (same rule as the
+  backend repo)
+- One API client module per backend resource — thin wrapper functions,
+  typed request/response, no logic beyond the HTTP call itself
+- Avoid speculative architecture: no generic "ApiClient" abstraction layer,
+  no state library until a second page/feature concretely needs it
+
+## Not yet decided (don't build ahead of these)
+- Real auth to replace the dummy dev key (likely Entra ID / MSAL, TBD)
+- Deployment target (leaning Azure Static Web Apps)
+- Hosting adapter (`adapter-auto` for now; static hosting fits `ssr = false`)

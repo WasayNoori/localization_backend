@@ -132,7 +132,7 @@ until LCMS exists as the real conduit.
 ## 5. Diagram
 
 ```
-Frontend
+Frontend (SvelteKit, front-end/)
    │
    ▼
 Main API (TS/Fastify)

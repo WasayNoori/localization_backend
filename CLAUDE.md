@@ -44,7 +44,17 @@ what's specific to this repo.
 
 TypeScript/Fastify (main API), Python/FastAPI (spaCy microservice), Drizzle
 ORM, PostgreSQL (Azure), ElevenLabs (TTS), DeepL (translation), Box (file
-storage), Azure Key Vault (secrets), LangChain JS/TS (orchestration).
+storage), Azure Key Vault (secrets), LangChain JS/TS (orchestration),
+SvelteKit (frontend console).
+
+## Repo layout
+
+- Repo root = the Fastify API (`src/`, `drizzle/`, `docs/`; npm).
+- `front-end/` = the SvelteKit console (own `package.json`, pnpm, and its
+  own `front-end/CLAUDE.md` for frontend conventions). Run it from that
+  folder; it reaches the API through the `/api` proxy.
+- `docs/` covers both apps. An endpoint change and the UI change that uses
+  it go in the same task.
 
 ## Documentation maintenance (do this proactively, not on request)
 
