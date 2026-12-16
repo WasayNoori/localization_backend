@@ -51,8 +51,7 @@
 				>
 			{/each}
 		</nav>
-		<a class="btn" href="/courses/new">New course</a>
-		<a class="btn btn-primary" href="/courses/import">Import JSON</a>
+		<a class="btn btn-primary" href="/courses/new">New course</a>
 		<label class="search">
 			<span class="visually-hidden">Search courses</span>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
@@ -64,7 +63,7 @@
 {#if data.courses.length === 0}
 	<div class="card empty">
 		<p><strong>No courses yet.</strong></p>
-		<p><a href="/courses/import">Import a course</a> from JSON to get started.</p>
+		<p><a href="/courses/new">Create a course</a> to get started.</p>
 	</div>
 {:else}
 	<div class="card table">

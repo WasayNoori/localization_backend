@@ -11,8 +11,8 @@
 
 <h1 class="page-title">New course</h1>
 <p class="sub">
-	Course details only. Add sections and lessons afterwards with <b>Import JSON</b> on the course page — or skip this
-	form and <a href="/courses/import">import the whole course</a> in one go.
+	Course details only. Add sections and lessons afterwards from the course page (Monday board or JSON), then upload
+	its scripts.
 </p>
 
 <CourseDetailsForm

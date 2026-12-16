@@ -955,3 +955,10 @@ The frontend's `PUBLIC_API_BASE_URL` (from the git-ignored `front-end/.env`)
 became `API_BASE_URL = '/api'` in `api-client.ts`: a clean checkout has no
 `.env`, so the build failed, and since "One origin" the value is `/api`
 everywhere.
+
+## Console: courses are created by hand, imports start from a course (2026-12-16)
+The Courses list no longer has an "Import JSON" button (nor the empty-state
+link); its one action is **New course**. Sections, lessons and scripts are
+then imported from the course's page (JSON, Monday board, script files),
+pinned to that course. The unpinned import page (`/courses/import` with no
+`courseId`) and `POST /courses/import` stay for scripts and Postman.
