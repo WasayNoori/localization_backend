@@ -2,7 +2,12 @@
 // HttpOnly session cookie (POST /auth/login), sent by the browser on these
 // same-origin requests; no key or token in this code. Swapping in Entra ID
 // later touches this file and $lib/api/auth.ts only.
-import { PUBLIC_API_BASE_URL } from '$env/static/public';
+/**
+ * Where every API call goes: the backend serves its API under /api on this
+ * same origin (deployed), and Vite proxies /api to it in dev. A constant, not
+ * an env var: it's the same everywhere, and a clean checkout (CI) has no .env.
+ */
+const API_BASE_URL = '/api';
 
 /** A non-2xx backend response, carrying the backend's own message. */
 export class ApiError extends Error {
@@ -18,7 +23,7 @@ export class ApiError extends Error {
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-	const response = await fetch(`${PUBLIC_API_BASE_URL}${path}`, { ...init, credentials: 'same-origin' });
+	const response = await fetch(`${API_BASE_URL}${path}`, { ...init, credentials: 'same-origin' });
 	// Session expired or ended (password reset, login removed): back to the login page.
 	if (response.status === 401 && !path.startsWith('/auth/') && typeof window !== 'undefined') {
 		const next = window.location.pathname + window.location.search;

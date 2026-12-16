@@ -940,3 +940,18 @@ three `box-*` app credentials map to `Localization-API-Key`,
 over a dedicated vault: the third-party keys (DeepL, Claude, ElevenLabs,
 Monday) stay shared with one copy to rotate, and no multi-vault provider is
 needed. Revisit if access isolation (other apps can read the DB URL) matters.
+
+## Deploy workflow builds both apps with pnpm; frontend API prefix is a constant (2026-12-15)
+The generated Azure workflow (`.github/workflows/main_splocalization.yml`)
+ran `npm install` + `npm run build`: the stale `package-lock.json` and no
+`front-end/build`, so `/` had no UI. It now installs with pnpm, runs
+`build:all`, fails if `dist/server.js` or `front-end/build/index.html` is
+missing, then replaces `node_modules` with production deps in pnpm's
+`hoisted` layout (plain folders; the default symlinked layout doesn't
+survive the artifact zip). The flat install comes after the build because a
+hoisted root `node_modules` leaks into the frontend's module resolution and
+breaks `vite build`.
+The frontend's `PUBLIC_API_BASE_URL` (from the git-ignored `front-end/.env`)
+became `API_BASE_URL = '/api'` in `api-client.ts`: a clean checkout has no
+`.env`, so the build failed, and since "One origin" the value is `/api`
+everywhere.

@@ -171,7 +171,13 @@ Logic: `src/modules/local-auth/localUsers.ts`; session length, lockout:
 module line in `src/app.ts`. Frontend: `front-end/src/routes/login/` and `front-end/src/lib/api/auth.ts`.
 
 ## To change how the frontend is served, or the `/api` prefix
-Prefix: `src/config/http.ts` (also `PUBLIC_API_BASE_URL` in `front-end/.env`).
+Prefix: `src/config/http.ts` (also `API_BASE_URL` in `front-end/src/lib/api/api-client.ts`).
 Static files, cache headers, SPA fallback: `src/plugins/frontend.ts`; build
 folder: `FRONTEND_DIR` (`src/config/env.ts`). Frontend build output:
 `adapter-static` in `front-end/vite.config.ts`.
+
+## To change the Azure deploy
+Start in: `.github/workflows/main_splocalization.yml` (runs on every push to
+`main`). Builds both apps with pnpm, ships `dist/`, `front-end/build/` and
+production `node_modules`. App settings and Key Vault access:
+`docs/azure-keyvault-setup.md`.

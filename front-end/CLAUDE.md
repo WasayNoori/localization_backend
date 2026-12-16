@@ -31,11 +31,11 @@ names that will get renamed later.
 The backend (repo root) serves its API under `/api` and, deployed, also
 serves this app's static build at `/` (`src/plugins/frontend.ts`) — one
 origin. Locally it runs at `http://localhost:3000`. The base URL lives in
-one place (`PUBLIC_API_BASE_URL=/api`) — never hardcoded per call site.
+one place (`API_BASE_URL` in `src/lib/api/api-client.ts`) — never hardcoded per call site.
 
 ## Stack
 - Svelte 5 (runes), SvelteKit, TypeScript (strict, via `sv create`)
-- All API calls go through one `/api` prefix (`PUBLIC_API_BASE_URL=/api`),
+- All API calls go through one `/api` prefix (`API_BASE_URL` in `api-client.ts`),
   which is where the backend's routes live. In dev the Vite server proxies
   `/api/*` to `localhost:3000` unchanged (`vite.config.ts`); the backend has
   no CORS plugin and doesn't need one. One prefix rather than one per
