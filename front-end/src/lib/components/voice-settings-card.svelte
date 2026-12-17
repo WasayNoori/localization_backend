@@ -1,42 +1,26 @@
 <script lang="ts">
 	// One language's ElevenLabs voice: pick voice + model, tune stability /
 	// similarity (style, speed, speaker boost under "More"), preview with the
-	// unsaved values (POST /tts/test), save (PUT /languages/:lang/voice-settings).
+	// unsaved values (POST /tts/test). The form is bound from the Settings
+	// page, which saves every changed language with one Save button.
 	import { untrack } from 'svelte';
 	import { postTtsTest } from '$lib/api/tts-test';
-	import { saveVoiceSettings } from '$lib/api/voice-settings';
 	import { VOICE_SAMPLE_TEXT, type TargetLanguage } from '$lib/config/languages';
-	import type { VoiceSettings } from '$lib/types/tts-test';
+	import { formFromSaved, isFormChanged, type VoiceSettingsForm } from '$lib/localization/voice-settings-form';
 	import type { LanguageVoiceSettings, TtsModel, TtsVoice } from '$lib/types/voice-settings';
 
 	interface Props {
 		language: TargetLanguage;
 		current: LanguageVoiceSettings | null;
+		form: VoiceSettingsForm;
 		voices: TtsVoice[];
 		models: TtsModel[];
-		onsaved: () => void;
+		/** Why this language's last save failed (edits are kept). */
+		saveError: string | null;
 	}
-	let { language, current, voices, models, onsaved }: Props = $props();
+	let { language, current, form = $bindable(), voices, models, saveError }: Props = $props();
 
-	const DEFAULT_MODEL = 'eleven_multilingual_v2';
-	const DEFAULTS: Required<VoiceSettings> = { stability: 0.5, similarityBoost: 0.75, style: 0, speed: 1, useSpeakerBoost: true };
-
-	type Form = { voiceId: string; modelId: string; settings: Required<VoiceSettings> };
-	const fromCurrent = (c: LanguageVoiceSettings | null): Form => ({
-		voiceId: c?.voiceId ?? '',
-		modelId: c?.modelId ?? DEFAULT_MODEL,
-		settings: { ...DEFAULTS, ...(c?.voiceSettings ?? {}) } as Required<VoiceSettings>
-	});
-
-	let form = $state<Form>(untrack(() => fromCurrent(current)));
-	// Re-sync when the saved row changes (after save + reload).
-	$effect(() => {
-		const c = current;
-		untrack(() => (form = fromCurrent(c)));
-	});
-
-	const saved = $derived(fromCurrent(current));
-	const dirty = $derived(JSON.stringify(form) !== JSON.stringify(saved) || !current);
+	const dirty = $derived(isFormChanged(form, current));
 	const voice = $derived(voices.find((v) => v.voiceId === form.voiceId.trim()) ?? null);
 	const languageModels = $derived(
 		models.filter((m) => !m.languages.length || m.languages.includes(language.code) || m.modelId === form.modelId)
@@ -47,35 +31,20 @@
 	let sample = $state(untrack(() => VOICE_SAMPLE_TEXT[language.code] ?? VOICE_SAMPLE_TEXT.en));
 	let previewUrl = $state<string | null>(null);
 	let previewing = $state(false);
-	let saving = $state(false);
-	let message = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
+	let previewError = $state<string | null>(null);
 	const id = `vs-${untrack(() => language.code)}`;
 
 	async function preview() {
 		previewing = true;
-		message = null;
+		previewError = null;
 		try {
 			const r = await postTtsTest({ text: sample.trim(), voiceId: form.voiceId, modelId: form.modelId, voiceSettings: form.settings });
 			if (previewUrl) URL.revokeObjectURL(previewUrl);
 			previewUrl = URL.createObjectURL(r.audioBlob);
 		} catch (err) {
-			message = { kind: 'error', text: `Preview failed: ${err instanceof Error ? err.message : err}` };
+			previewError = `Preview failed: ${err instanceof Error ? err.message : err}`;
 		} finally {
 			previewing = false;
-		}
-	}
-
-	async function save() {
-		saving = true;
-		message = null;
-		try {
-			await saveVoiceSettings(language.code, { voiceId: form.voiceId.trim(), modelId: form.modelId, voiceSettings: form.settings });
-			message = { kind: 'ok', text: 'Saved. New audio in this language uses these settings. If the voice changed, Generate audio redoes the clips made with the old one.' };
-			onsaved();
-		} catch (err) {
-			message = { kind: 'error', text: `Not saved: ${err instanceof Error ? err.message : err}` };
-		} finally {
-			saving = false;
 		}
 	}
 </script>
@@ -153,11 +122,8 @@
 		<button type="button" class="btn btn-sm" onclick={preview} disabled={previewing || !form.voiceId || !sample.trim()}>
 			{previewing ? 'Generating…' : 'Preview'}
 		</button>
-		<button type="button" class="btn btn-primary btn-sm" onclick={save} disabled={saving || !dirty || !form.voiceId.trim()}>
-			{saving ? 'Saving…' : 'Save'}
-		</button>
-		{#if current && dirty}
-			<button type="button" class="btn btn-sm" onclick={() => (form = fromCurrent(current))}>Revert</button>
+		{#if dirty}
+			<button type="button" class="btn btn-sm" onclick={() => (form = formFromSaved(current))}>Revert</button>
 		{/if}
 	</div>
 	{#if previewUrl}
@@ -165,7 +131,9 @@
 		<audio controls autoplay src={previewUrl} aria-label="Preview of {language.name} voice"></audio>
 		<p class="hint">Preview uses the values above, saved or not. Uses ElevenLabs credits.</p>
 	{/if}
-	{#if message}<p class="msg {message.kind}" role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>{/if}
+	{#if dirty && !form.voiceId.trim()}<p class="msg error">Choose a voice — a language can't be saved without one.</p>{/if}
+	{#if saveError}<p class="msg error" role="alert">Not saved: {saveError}</p>{/if}
+	{#if previewError}<p class="msg error" role="alert">{previewError}</p>{/if}
 </section>
 
 <style>
@@ -278,9 +246,6 @@
 	.msg {
 		margin: 4px 0 0;
 		font-size: 13px;
-	}
-	.msg.ok {
-		color: var(--color-released-text);
 	}
 	.msg.error {
 		color: var(--color-danger-text);

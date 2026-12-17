@@ -962,3 +962,15 @@ link); its one action is **New course**. Sections, lessons and scripts are
 then imported from the course's page (JSON, Monday board, script files),
 pinned to that course. The unpinned import page (`/courses/import` with no
 `courseId`) and `POST /courses/import` stay for scripts and Postman.
+
+## Settings: one Save for all languages' voices (2026-12-17)
+Each voice card had its own Save. Saving one reloaded the page data, and
+every card reset its form from the reloaded rows, so unsaved edits in the
+other cards were silently dropped (and looked saved). The page now holds
+every language's form and has one Save bar at the bottom ("Save N
+languages" / "Discard all"). Save sends one `PUT /languages/:lang/voice-settings`
+per changed language in parallel and reloads once. Languages that saved
+reset to the stored values; a failed language keeps its edits and shows the
+error on its card. Preview and Revert stay on each card. No batch endpoint:
+same actor and same action per row, and parallel PUTs keep per-language
+errors simple.

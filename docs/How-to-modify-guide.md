@@ -113,6 +113,10 @@ boundaries): `services/terms/termMatcher.ts`.
 
 ## To change voice settings per language
 In the console: Settings. API: `PUT /languages/:lang/voice-settings`.
+Settings page UI: `front-end/src/routes/settings/+page.svelte` (form state,
+one Save bar for all languages), one card per language in
+`voice-settings-card.svelte`, form defaults in
+`front-end/src/lib/localization/voice-settings-form.ts`.
 Starting values for new languages: `src/config/voice-defaults.ts`. Allowed
 ranges: `language-voice-settings.route.ts`.
 What counts as "made with an old voice" (redone by Generate missing audio):
