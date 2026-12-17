@@ -7,6 +7,7 @@
 	import { getTtsUsage } from '$lib/api/dashboard';
 	import { getJob } from '$lib/api/jobs';
 	import { getTtsOptions, listVoiceSettings } from '$lib/api/voice-settings';
+	import NewCourseDialog from '$lib/components/new-course-dialog.svelte';
 	import StatusChip from '$lib/components/status-chip.svelte';
 	import { AUDIO_LANGUAGES, findAudioLanguage } from '$lib/config/languages';
 	import { elapsed, jobDetail, jobDone, jobStepLabel } from '$lib/localization/job-labels';
@@ -16,6 +17,7 @@
 
 	let { data } = $props();
 	const dashboard = $derived(data.dashboard);
+	let newCourse = $state(false);
 
 	const POLL_MS = 2500;
 	let running = $state<DashboardJob[]>([]);
@@ -99,8 +101,10 @@
 
 <div class="heading">
 	<h1 class="page-title">Localization</h1>
-	<a class="btn btn-primary tap" href="/courses/new">+ New course</a>
+	<button type="button" class="btn btn-primary tap" onclick={() => (newCourse = true)}>+ New course</button>
 </div>
+
+<NewCourseDialog open={newCourse} onclose={() => (newCourse = false)} />
 
 <section class="card how" aria-labelledby="how-title">
 	<h2 id="how-title" class="visually-hidden">How it works</h2>
@@ -170,7 +174,7 @@
 		<section class="card panel" aria-labelledby="glance-title">
 			<h2 id="glance-title">Courses at a glance</h2>
 			{#if dashboard.courses.length === 0}
-				<p class="none">No courses yet. <a href="/courses/new">Create one</a>.</p>
+				<p class="none">No courses yet. <button type="button" class="link" onclick={() => (newCourse = true)}>Create one</button>.</p>
 			{:else}
 				<div class="scroll">
 					<table>
@@ -440,6 +444,15 @@
 	}
 	.next {
 		color: var(--color-text-secondary);
+	}
+	.link {
+		border: 0;
+		background: none;
+		padding: 0;
+		font: inherit;
+		color: var(--color-accent);
+		text-decoration: underline;
+		cursor: pointer;
 	}
 	.foot {
 		margin: 8px 0 0;

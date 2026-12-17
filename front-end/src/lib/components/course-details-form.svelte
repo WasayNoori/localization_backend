@@ -10,8 +10,10 @@
 		course?: Pick<CourseStructure, 'id' | 'courseName' | 'description' | 'status' | 'boxFolderId' | 'mondayBoardId'>;
 		onsaved: (saved: CourseDetails) => void;
 		oncancel: () => void;
+		/** The Box folder must be filled in (new courses: everything is written there). */
+		requireBoxFolder?: boolean;
 	}
-	let { course, onsaved, oncancel }: Props = $props();
+	let { course, onsaved, oncancel, requireBoxFolder = false }: Props = $props();
 
 	const editing = untrack(() => course !== undefined);
 	const initial = untrack(() => ({
@@ -35,7 +37,14 @@
 	const idError = $derived(!editing && form.id.trim() && !ID_PATTERN.test(form.id.trim()) ? 'Letters, digits, "-" and "_" only — no spaces.' : null);
 	const folderError = $derived(folderIdOf(form.boxFolderId) && !/^\d+$/.test(folderIdOf(form.boxFolderId)) ? 'A Box folder id is a number — or paste the folder’s Box link.' : null);
 	const boardError = $derived(boardIdOf(form.mondayBoardId) && !/^\d+$/.test(boardIdOf(form.mondayBoardId)) ? 'A Monday board id is a number — or paste the board’s link.' : null);
-	const valid = $derived(!idError && !folderError && !boardError && form.courseName.trim() !== '' && (editing || form.id.trim() !== ''));
+	const valid = $derived(
+		!idError &&
+			!folderError &&
+			!boardError &&
+			form.courseName.trim() !== '' &&
+			(editing || form.id.trim() !== '') &&
+			(!requireBoxFolder || folderIdOf(form.boxFolderId) !== '')
+	);
 	const dirty = $derived(JSON.stringify(form) !== JSON.stringify(initial));
 
 	async function save(event: SubmitEvent) {
@@ -83,6 +92,15 @@
 	</div>
 
 	<div class="field">
+		<label for="cd-status">Status</label>
+		<select id="cd-status" bind:value={form.status}>
+			<option value="" disabled={editing && initial.status !== ''}>Not set</option>
+			<option value="Draft">Draft</option>
+			<option value="Released">Released</option>
+		</select>
+	</div>
+
+	<div class="field">
 		<label for="cd-name">Course name</label>
 		<input id="cd-name" bind:value={form.courseName} placeholder="e.g. SOLIDWORKS Simulation Professional" />
 	</div>
@@ -93,17 +111,8 @@
 	</div>
 
 	<div class="field">
-		<label for="cd-status">Status</label>
-		<select id="cd-status" bind:value={form.status}>
-			<option value="" disabled={editing && initial.status !== ''}>Not set</option>
-			<option value="Draft">Draft</option>
-			<option value="Released">Released</option>
-		</select>
-	</div>
-
-	<div class="field">
-		<label for="cd-box">Box folder</label>
-		<input id="cd-box" class="mono" bind:value={form.boxFolderId} placeholder="Folder id or Box link" autocomplete="off" spellcheck="false" aria-invalid={folderError ? 'true' : undefined} aria-describedby="cd-box-hint" />
+		<label for="cd-box">Box folder{#if requireBoxFolder} <span class="req">(required)</span>{/if}</label>
+		<input id="cd-box" class="mono" bind:value={form.boxFolderId} required={requireBoxFolder} placeholder="Folder id or Box link" autocomplete="off" spellcheck="false" aria-invalid={folderError ? 'true' : undefined} aria-describedby="cd-box-hint" />
 		<p id="cd-box-hint" class="hint {folderError ? 'error' : ''}">
 			{#if folderError}{folderError}{:else}
 				The course’s top-level folder. Audio and segments go under it as <span class="mono">FR / 25Sim01_01 / French Clips</span>.
@@ -113,7 +122,7 @@
 	</div>
 
 	<div class="field">
-		<label for="cd-monday">Monday board</label>
+		<label for="cd-monday">monday.com board <span class="req">(optional)</span></label>
 		<input id="cd-monday" class="mono" bind:value={form.mondayBoardId} placeholder="Board id or Monday link" autocomplete="off" spellcheck="false" aria-invalid={boardError ? 'true' : undefined} aria-describedby="cd-monday-hint" />
 		<p id="cd-monday-hint" class="hint {boardError ? 'error' : ''}">
 			{#if boardError}{boardError}{:else}
@@ -167,6 +176,14 @@
 	input[aria-invalid='true'] {
 		border-color: var(--color-danger-text);
 	}
+	.req {
+		font-weight: 400;
+		color: var(--color-text-muted);
+	}
+	input,
+	select {
+		min-height: 44px;
+	}
 	.fixed {
 		margin: 0;
 		font-size: 15px;
@@ -186,6 +203,10 @@
 	}
 	.actions {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 8px;
+	}
+	.actions .btn {
+		min-height: 44px;
 	}
 </style>

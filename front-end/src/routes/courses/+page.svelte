@@ -2,10 +2,12 @@
 	import { page } from '$app/state';
 	import CourseStatusPill from '$lib/components/course-status-pill.svelte';
 	import CoverageBar from '$lib/components/coverage-bar.svelte';
+	import NewCourseDialog from '$lib/components/new-course-dialog.svelte';
 	import { TARGET_LANGUAGES } from '$lib/config/languages';
 	import { audioPercent } from '$lib/localization/coverage';
 
 	let { data } = $props();
+	let newCourse = $state(false);
 
 	const FILTERS = ['All', 'Released', 'Draft'] as const;
 	type Filter = (typeof FILTERS)[number];
@@ -37,6 +39,8 @@
 
 <svelte:head><title>Courses · Localization</title></svelte:head>
 
+<NewCourseDialog open={newCourse} onclose={() => (newCourse = false)} />
+
 <div class="heading">
 	<div>
 		<h1 class="page-title">Courses</h1>
@@ -51,7 +55,7 @@
 				>
 			{/each}
 		</nav>
-		<a class="btn btn-primary" href="/courses/new">New course</a>
+		<button type="button" class="btn btn-primary" onclick={() => (newCourse = true)}>+ New course</button>
 		<label class="search">
 			<span class="visually-hidden">Search courses</span>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
@@ -63,7 +67,7 @@
 {#if data.courses.length === 0}
 	<div class="card empty">
 		<p><strong>No courses yet.</strong></p>
-		<p><a href="/courses/new">Create a course</a> to get started.</p>
+		<p><button type="button" class="link" onclick={() => (newCourse = true)}>Create a course</button> to get started.</p>
 	</div>
 {:else}
 	<div class="card table">
@@ -197,6 +201,15 @@
 	}
 	.small {
 		font-size: 13px;
+	}
+	.link {
+		border: 0;
+		background: none;
+		padding: 0;
+		font: inherit;
+		color: var(--color-accent);
+		text-decoration: underline;
+		cursor: pointer;
 	}
 	.empty,
 	.none {

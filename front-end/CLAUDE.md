@@ -15,6 +15,14 @@ The localization console, built from the "Localization Console" design:
   Step states, next step and chips: `src/lib/localization/pipeline.ts`.
 - `/courses` — course list (Released/Draft filter in `?status=`, search,
   audio-ready % per language).
+- **New course** — a dialog from Home and the course list
+  (`new-course-dialog.svelte`; `/courses/new` shows the same
+  `new-course-flow.svelte` as a page). Step 1 Details (Box folder required,
+  monday.com board optional) creates the course; step 2 Structure, only once
+  it exists: From monday.com (preselected with a board) or Upload JSON (a
+  sample for this course to download) → the import page's preview and
+  confirm → course page; or Later. Import is never offered before the course
+  exists.
 - `/courses/[courseId]` — a pipeline first: the 7-step stepper (done /
   current / needs attention / not started), a **Next step** card with the
   one recommended action (Translate and Generate audio take language

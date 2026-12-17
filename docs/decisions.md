@@ -1055,3 +1055,15 @@ Now:
 - Deliverables = outline (names/descriptions current) + quiz when the course
   has a monday.com board. Lesson folders stay a CLI script
   (`box:lesson-folders`), shown as such.
+
+## New course: a two-step dialog, Box folder required (2026-12-17)
+- "+ New course" (Home, course list) opens a dialog: Details, then Structure
+  in the same dialog once the course exists. `/courses/new` renders the same
+  flow as a page, so links keep working.
+- The Box folder is required when creating from the console (everything the
+  pipeline writes goes there; a course without one stalls at Audio). The API
+  still accepts a course without one: the requirement is the console's.
+- Structure reuses the import page (its dry-run preview, then confirm)
+  rather than a second preview inside the dialog; the dialog only picks the
+  source (monday.com preselected when a board was given). The sample JSON is
+  generated for the new course's id, so the import's id check passes.

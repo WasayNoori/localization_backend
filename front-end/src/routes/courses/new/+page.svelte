@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { goto, invalidateAll } from '$app/navigation';
-	import CourseDetailsForm from '$lib/components/course-details-form.svelte';
+	// Same two-step flow as the New course dialog, as a page (direct links, bookmarks).
+	import { goto } from '$app/navigation';
+	import NewCourseFlow from '$lib/components/new-course-flow.svelte';
 </script>
 
 <svelte:head><title>New course · Localization</title></svelte:head>
@@ -10,18 +11,9 @@
 </nav>
 
 <h1 class="page-title">New course</h1>
-<p class="sub">
-	Course details only. Add sections and lessons afterwards from the course page (Monday board or JSON), then upload
-	its scripts.
-</p>
+<p class="sub">Details first; then add its sections and lessons from monday.com or a JSON file.</p>
 
-<CourseDetailsForm
-	onsaved={async (c) => {
-		await invalidateAll();
-		goto(`/courses/${encodeURIComponent(c.id)}`);
-	}}
-	oncancel={() => goto('/courses')}
-/>
+<NewCourseFlow oncancel={() => goto('/courses')} />
 
 <style>
 	.sub {
