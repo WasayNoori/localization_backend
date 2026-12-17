@@ -1,12 +1,14 @@
 <script lang="ts">
-	// Course-level jobs: translate the scripts or generate the audio for one
-	// language. Both are async on the backend — start, then poll GET /jobs/:id
-	// every few seconds until completed/failed. Jobs still running when the
-	// page opens are picked up again.
+	// Course-level jobs: split the scripts (course-wide), then translate or
+	// generate the audio for one language. All async on the backend — start,
+	// then poll GET /jobs/:id every few seconds until completed/failed. Jobs
+	// still running when the page opens are picked up again. Translate stays
+	// disabled until every lesson is split (readiness from GET /courses/:id).
 	import { onDestroy, untrack } from 'svelte';
 	import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
-	import SplitTypeSelect from '$lib/components/split-type-select.svelte';
-	import type { SplitType } from '$lib/types/catalog';
+	import CourseSplitControls from '$lib/components/course-split-controls.svelte';
+	import { translateBlockedReason } from '$lib/localization/split-readiness';
+	import type { CourseReadiness } from '$lib/types/catalog';
 	import { ApiError } from '$lib/api/api-client';
 	import { auditCourseAudio, getJob, listCourseJobs, startCourseAudio, startCourseTranslation, type TextOnly } from '$lib/api/jobs';
 	import AudioAuditSummary from '$lib/components/audio-audit-summary.svelte';
@@ -17,10 +19,13 @@
 	interface Props {
 		courseId: string;
 		boxFolderId: string | null;
-		/** Called when a job finishes, to reload the course's coverage. */
+		/** Lessons per split status; translation needs every lesson split. */
+		readiness: CourseReadiness;
+		/** Called when a job finishes, to reload the course's coverage and readiness. */
 		onfinished: () => void;
 	}
-	let { courseId, boxFolderId, onfinished }: Props = $props();
+	let { courseId, boxFolderId, readiness, onfinished }: Props = $props();
+	const translateBlocked = $derived(translateBlockedReason(readiness));
 
 	const LANGUAGES = [SOURCE_LANGUAGE, ...TARGET_LANGUAGES];
 	const POLL_MS = 2500;
@@ -42,22 +47,17 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let confirmAudio = $state(false);
-	let proofread = $state(true);
-	/** How Translate splits lessons it parses; '' = each lesson keeps its split (new ones: segments). */
-	let parseType = $state<SplitType | ''>('');
 
 	// The panel's choices are remembered per course in this browser, so a reload, coming back from a
 	// lesson page or a dev-server reload doesn't quietly go back to "every language". Browser storage
 	// can be unavailable — then it just starts from the defaults.
 	interface Choices {
 		languages: string[] | null;
-		proofread: boolean;
-		parseType: SplitType | '';
 	}
 	const storageKey = (id: string) => `course-requests:${id}`;
 	function remember() {
 		try {
-			localStorage.setItem(storageKey(courseId), JSON.stringify({ languages: picked, proofread, parseType } satisfies Choices));
+			localStorage.setItem(storageKey(courseId), JSON.stringify({ languages: picked } satisfies Choices));
 		} catch {
 			// not available (private window, blocked storage) — nothing to do
 		}
@@ -70,8 +70,6 @@
 			saved = null;
 		}
 		picked = Array.isArray(saved?.languages) ? saved.languages.filter((c) => LANGUAGES.some((l) => l.code === c)) : null;
-		proofread = typeof saved?.proofread === 'boolean' ? saved.proofread : true;
-		parseType = saved?.parseType === 'segment' || saved?.parseType === 'sentence' ? saved.parseType : '';
 	}
 	// Per course: the same panel is reused when navigating from one course to another.
 	$effect.pre(() => {
@@ -106,11 +104,17 @@
 	const isRunning = (type: string, code: string) => jobs.some((j) => active(j) && j.type === type && j.targetLanguage === code);
 	/** True when every selected language already has this kind of job running. */
 	const runningFor = (type: string, codes: string[]) => codes.length > 0 && codes.every((c) => isRunning(type, c));
+	const splitRunning = $derived(jobs.some((j) => active(j) && j.type === 'parse'));
+	/** Follow a job started elsewhere on the panel (the split controls). */
+	function track(job: ProcessingJob) {
+		jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
+		schedulePoll();
+	}
 
 	async function refresh() {
 		try {
-			// Course translation and audio only — other modules (e.g. quiz) show their own jobs.
-			jobs = (await listCourseJobs(courseId)).filter((j) => j.type === 'translate' || j.type === 'generate');
+			// Course split, translation and audio only — other modules (e.g. quiz) show their own jobs.
+			jobs = (await listCourseJobs(courseId)).filter((j) => j.type === 'parse' || j.type === 'translate' || j.type === 'generate');
 		} catch (err) {
 			error = `Couldn't load jobs: ${err instanceof Error ? err.message : err}`;
 		}
@@ -144,7 +148,7 @@
 		const errors: string[] = [];
 		for (const code of codes) {
 			try {
-				const { job } = kind === 'translate' ? await startCourseTranslation(courseId, code, { proofread, parseType: parseType || undefined }) : await startCourseAudio(courseId, code, options);
+				const { job } = kind === 'translate' ? await startCourseTranslation(courseId, code) : await startCourseAudio(courseId, code, options);
 				jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
 			} catch (err) {
 				// 409: this course + language already has an active job (any generate kind) — follow that one instead.
@@ -194,9 +198,10 @@
 		const p = j.progress;
 		const done = p.succeeded.length + p.failed.length + (p.skipped?.length ?? 0);
 		const parts = [`${done}/${p.total} lessons`];
-		if (j.type === 'translate' && p.stats) {
+		if (j.type === 'parse' && p.stats) {
 			if (p.stats.proofread) parts.push(`${p.stats.proofread} scripts checked`, `${p.stats.fixesApplied ?? 0} typos fixed`);
-			if (p.stats.parsed) parts.push(`${p.stats.parsed} parsed`);
+			parts.push(`${p.stats.split ?? 0} split`);
+			if (p.stats.resplit) parts.push(`${p.stats.resplit} re-split`);
 		}
 		const text = textOnly(j);
 		if (text === 'segments') {
@@ -208,7 +213,7 @@
 			if (p.stats.segmentFiles) parts.push(`${p.stats.segmentFiles} segment files`);
 		}
 		if (p.failed.length) parts.push(`${p.failed.length} failed`);
-		const skipped = (p.skipped ?? []).filter((s) => !/^(already translated|audio complete)$/.test(s.reason)).length;
+		const skipped = (p.skipped ?? []).filter((s) => !/^(already translated|audio complete|already split)$/.test(s.reason)).length;
 		if (skipped) parts.push(`${skipped} skipped`);
 		return parts.join(' · ');
 	}
@@ -218,6 +223,7 @@
 
 <section class="card panel" aria-labelledby="jobs-title">
 	<h2 id="jobs-title">Course requests</h2>
+	<CourseSplitControls {courseId} {readiness} running={splitRunning} onstarted={track} />
 	<div class="controls">
 		<fieldset class="langs">
 			<legend>Languages</legend>
@@ -228,9 +234,13 @@
 				</label>
 			{/each}
 		</fieldset>
-		<label class="check"><input type="checkbox" bind:checked={proofread} onchange={remember} /> Check scripts for typos first</label>
-		<span onchange={remember}><SplitTypeSelect bind:value={parseType} allowKeep label="Split scripts into" /></span>
-		<button type="button" class="btn btn-sm" disabled={busy || !translateCodes.length || runningFor('translate', translateCodes)} onclick={() => start('translate')}>
+		<button
+			type="button"
+			class="btn btn-sm"
+			title={translateBlocked ?? undefined}
+			disabled={busy || !!translateBlocked || splitRunning || !translateCodes.length || runningFor('translate', translateCodes)}
+			onclick={() => start('translate')}
+		>
 			Translate outline + scripts
 		</button>
 		<button type="button" class="btn btn-primary btn-sm" disabled={busy || !boxFolderId || !audioCodes.length || runningFor('generate', audioCodes)} onclick={() => (confirmAudio = true)}>
@@ -258,10 +268,12 @@
 			{auditing ? 'Auditing…' : 'Audit'}
 		</button>
 	</div>
+	{#if translateBlocked}<p class="msg blocked" role="status">Translate: {translateBlocked}.</p>{/if}
 	<p class="hint">
-		<b>Translate outline + scripts</b> runs, in order: ① typo check of the English scripts (if ticked) ② splitting scripts into
-		segments or sentences (<b>Split scripts into</b>: "As parsed" keeps each lesson's split; a lesson already translated is never
-		switched — do that on its lesson page) ③ the outline — course name, section titles, lesson names and descriptions ④ the scripts. Only what's missing is done,
+		<b>Split scripts</b> comes first: it cuts each lesson's English script into segments or sentences (typo check first, if ticked).
+		Lessons already split are left alone ("As split" keeps each re-split lesson's own split; to switch one, use its lesson page). A lesson whose script
+		changed after it was split is only re-split when ticked — that deletes its translations and audio, and you see how much before confirming.
+		<br /><b>Translate outline + scripts</b> needs every lesson split, and never splits: ① the outline — course name, section titles, lesson names and descriptions ② the scripts. Only what's missing is done,
 		so running again continues where a run stopped. For the outline alone (to review it first), use the <b>Course scaffolding</b> panel on this page.
 		<br /><b>Generate audio</b> runs on the server — you can close this page and come back. The ticked languages start as English plus
 		every language with a voice in Settings; the buttons use the ticked ones (Translate ignores English). Each language does the whole course before the next starts (audio: English first);
@@ -283,7 +295,7 @@
 			{#each shown as j (j.id)}
 				<li class="job {j.status}">
 					<div class="row">
-						<strong>{textOnly(j) ? TEXT_FILE[textOnly(j)!] : j.type === 'generate' ? 'Audio' : j.type === 'translate' ? 'Translation' : j.type} · {nameOf(j.targetLanguage)}</strong>
+						<strong>{textOnly(j) ? TEXT_FILE[textOnly(j)!] : j.type === 'generate' ? 'Audio' : j.type === 'translate' ? 'Translation' : j.type === 'parse' ? 'Split' : j.type}{#if j.targetLanguage} · {nameOf(j.targetLanguage)}{/if}</strong>
 						<span class="status">{STATUS_LABEL[j.status] ?? j.status}{#if j.status === 'running' && j.progress.phase}{` — ${j.progress.phase}`}{/if}</span>
 					</div>
 					<div class="bar" aria-hidden="true">
@@ -309,6 +321,13 @@
 						<details>
 							<summary>{j.progress.notes.length} note(s)</summary>
 							<ul>{#each j.progress.notes as n, i (i)}<li>{#if n.lessonId}<span class="mono">{n.lessonId}</span>: {/if}{n.note}</li>{/each}</ul>
+						</details>
+					{/if}
+					{#if j.type === 'parse' && j.progress.skipped?.some((s) => s.reason !== 'already split')}
+						{@const notDone = j.progress.skipped.filter((s) => s.reason !== 'already split')}
+						<details>
+							<summary>{notDone.length} lesson(s) not split</summary>
+							<ul>{#each notDone as s (s.lessonId)}<li><span class="mono">{s.lessonId}</span>: {s.reason}</li>{/each}</ul>
 						</details>
 					{/if}
 					{#if textOnly(j) && j.progress.skipped?.length}

@@ -6,11 +6,13 @@
 //   npm run course:translate -- 25Sim fr es it [--all] [--max-seconds 900]
 //
 // Default mode "missing" only translates untranslated segments, so it can be
-// stopped (--max-seconds) and run again to continue.
+// stopped (--max-seconds) and run again to continue. Every lesson must be
+// split first (POST /courses/:courseId/parse) — otherwise it stops with the list.
 
 import { env } from "../config/env.js";
 import { createDbClient } from "../db/client.js";
 import { buildSecretsProvider } from "../plugins/secrets-provider.js";
+import { DbLessonReadinessService } from "../services/readiness/DbLessonReadinessService.js";
 import { ClaudeTranslationReviewer } from "../services/review/ClaudeTranslationReviewer.js";
 import { DeepLTranslationService } from "../services/translation/DeepLTranslationService.js";
 import { translateCourseLessons } from "../services/translation/translateCourseLessons.js";
@@ -24,8 +26,10 @@ runMain(async () => {
     return 1;
   }
   const secrets = buildSecretsProvider();
+  const db = createDbClient(await secrets.getSecret("database-url"));
   const deps = {
-    db: createDbClient(await secrets.getSecret("database-url")),
+    db,
+    lessonReadiness: new DbLessonReadinessService(db),
     translationService: new DeepLTranslationService(secrets),
     translationReviewer: new ClaudeTranslationReviewer(secrets, env.ANTHROPIC_REVIEW_MODEL),
   };
@@ -47,7 +51,7 @@ runMain(async () => {
     const skippedTranslated = r.skipped.filter((s) => s.reason === "already translated").length;
     console.log(
       `${r.lang}: ${r.succeeded.length} translated · ${r.failed.length} failed · ${skippedTranslated} already done · ` +
-        `${r.skipped.length - skippedTranslated} not parsed${r.stopped ? " · STOPPED (time limit) — run again to continue" : ""}`
+        `${r.skipped.length - skippedTranslated} without segments${r.stopped ? " · STOPPED (time limit) — run again to continue" : ""}`
     );
     for (const f of r.failed) console.log(`  ${f.lessonId}: ${f.error}`);
   }

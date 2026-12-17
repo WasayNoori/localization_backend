@@ -1,4 +1,4 @@
-import type { SplitType } from './catalog';
+import type { ResplitLoss, SplitStatus, SplitType } from './catalog';
 // Mirrors the backend's lesson/segment localization endpoints
 // (docs/endpoints-guide.md). Dates arrive as ISO strings over JSON.
 import type { ScaffoldingReview } from './catalog';
@@ -47,6 +47,10 @@ export interface LessonLocalization {
 		hasScript: boolean;
 		parsedAt: string | null;
 		parseStale: boolean;
+		/** Translation needs "split"; "stale" = the script changed after the split. */
+		splitStatus: SplitStatus;
+		/** What re-splitting would delete; null unless split or stale. */
+		resplitLoss: ResplitLoss | null;
 		/** "segment" or "sentence"; null = not parsed. */
 		granularity: SplitType | null;
 		tags: string[];

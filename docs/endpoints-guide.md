@@ -55,8 +55,37 @@ counted, a "Resumed after a server restart" note — or marked `failed` with the
 reason in `error` (more than 3 resumes, a generate job whose language's voice
 changed, or an unknown job type).
 
-Jobs are created by `POST /courses/:courseId/translations/:lang` (below).
-Course-level parse and audio generate jobs aren't built yet.
+Jobs are created by `POST /courses/:courseId/parse` (split, type `parse`),
+`POST /courses/:courseId/translations/:lang` (below) and the course audio
+job (`generate`).
+
+---
+
+## `POST /courses/:courseId/parse`
+
+Async — course split job: `startCourseSplitJob`
+(`src/services/jobs/courseSplitJob.ts`). Splitting is its own step, before
+translation. Body (optional): `{ granularity?: "segment" | "sentence",
+proofread?: boolean, resplitStale?: boolean }`. Per lesson in course order
+(`planCourseSplit`, from `ILessonReadinessService`):
+- `not-split` → split (proofread first when `proofread`, only scripts never
+  proofread; mechanical fixes applied, the rest in `progress.review`);
+- `stale` (script changed since the split) → re-split only with
+  `resplitStale: true` (default false) — deletes its translations and audio;
+- `split` → skipped ("already split"); switching granularity is per lesson;
+- `no-script` → skipped and listed.
+`granularity` omitted: new splits are `segment`, re-splits keep the lesson's
+own. `?dryRun=true` → `200 { dryRun, lessons: [{ lessonId, status, action:
+"split" | "resplit" | "skip", reason, granularity, proofread, loss }],
+totals: { split, resplit, skipped, proofread, loss } }` where `loss` =
+`{ segments, translations: { lang: n }, activeClips }` a re-split deletes;
+nothing changes. Otherwise `202 { jobId, job }` (type `parse`, no
+`targetLanguage`); progress `succeeded` (split), `skipped`, `failed`,
+`stats { proofread, fixesApplied, split, resplit }`, `review`, `notes`.
+Runs on the same per-course queue as translate jobs; resumed after a
+restart (lessons already split are skipped). `409 { jobId, job }` while a
+split, translate or generate job is pending/running for the course; `404`
+unknown course.
 
 ---
 
@@ -65,21 +94,23 @@ Course-level parse and audio generate jobs aren't built yet.
 Async — course translation job: `startCourseTranslationJob`
 (`src/services/jobs/courseTranslationJob.ts`) over `translateCourseLessons`
 (`src/services/translation/translateCourseLessons.ts`), which calls the
-lesson translation (`translateLessonSegments`) for each parsed lesson, one
-at a time, in course order. Body (optional): `{ mode: "missing" | "all" }`.
-`missing` (default) sends only segments with no translation in that
-language — so a re-run continues an interrupted or partly failed job; whole
-untranslated lessons also get their missing name/description. `all`
-re-translates every segment. `parseType: "segment" | "sentence"` (optional):
-how lessons the job parses are split (see `POST /lessons/:lessonId/parse`) —
-new lessons, changed scripts, and lessons parsed the other way **that have no
-translations or audio yet**; a lesson with work is kept as it is and listed
-in `progress.notes`. Omitted = each lesson keeps its own split. Returns
-`202 { jobId, job }`; poll `GET
-/jobs/:jobId`. `409 { jobId, job }` if that course + language already has
-an active job. `400` for `en`, `404` unknown course. Text only — never
-audio. CLI equivalent (no server): `npm run course:translate -- <courseId>
-fr es it [--all] [--max-seconds N]`.
+lesson translation (`translateLessonSegments`) for each lesson, one at a
+time, in course order. **Every lesson must be split from its current script
+first** (`POST /courses/:courseId/parse`) — otherwise `400 { error, message,
+lessons: [{ lessonId, status, reason }] }` (e.g. `"02_01" not-split "not
+split"`, `"01_04" stale "script changed since split"`, no-script lessons too)
+before any work; translation never splits or proofreads. A queued job
+re-checks when it starts and fails with the same list if the course changed.
+Body (optional): `{ mode: "missing" | "all" }`. `missing` (default) sends
+only segments with no translation in that language — so a re-run continues
+an interrupted or partly failed job; whole untranslated lessons also get
+their missing name/description. `all` re-translates every segment.
+`proofread` / `parseType` → `400` (moved to the split job). Returns
+`202 { jobId, job }`; poll `GET /jobs/:jobId`. `409 { jobId, job }` if that
+course + language already has an active job. `400` for `en`, `404` unknown
+course. Text only — never audio. CLI equivalent (no server):
+`npm run course:translate -- <courseId> fr es it [--all] [--max-seconds N]`
+(stops with the same list when a lesson isn't split).
 
 ---
 
@@ -238,14 +269,18 @@ course size. Languages with no work yet are absent; treat as zero.
 Sync, read-only — `getCourseStructure` (`src/services/catalog/
 getCourseStructure.ts`). Returns ordered sections → ordered lessons, each
 with `hasScript`, `boxFileId`, `parsedAt`, `segmentCount`, `parseStale`
-(script changed since last parse), `localization[]` per language, `tags`,
+(script changed since last parse), `splitStatus` (`no-script` | `not-split`
+| `split` | `stale`) and `resplitLoss` (`{ segments, translations: { lang: n },
+activeClips }` a re-split would delete; null unless split or stale),
+`localization[]` per language, `tags`,
 and `translations[]` (`language`, `lessonName`, `description`, `stale`,
 `review`). Sections carry `translations[]` (`language`, `title`, `stale`,
 `review`) and the course carries `translations[]` (`language`,
 `courseName`, `stale`, `review`) — `stale` means the English changed after
 it was translated; `review` is `{ status: "ok" | "flagged" | null, note }`
 from Claude's sanity check. The
-course itself also carries `status`, `segmentCount` and `coverage[]` (same
+course itself also carries `readiness: { total, split, notSplit, stale,
+noScript }` (translation needs every lesson split), `status`, `segmentCount` and `coverage[]` (same
 shape as `GET /courses`). Lessons in the course with no section
 appear in `unsectionedLessons`. 404 if `courseId` doesn't exist.
 
@@ -253,23 +288,29 @@ appear in `unsectionedLessons`. 404 if `courseId` doesn't exist.
 
 ## `POST /lessons/:lessonId/parse`
 
-Sync — lesson-level scope. Thin route; all logic lives in
-`parseLessonSegments` (`src/services/parsing/parseLessonSegments.ts`):
-reads the lesson's English script from `lessons.script_text` (falling back to
-Box via `boxFileId` only when `script_text` is null), splits it via
-spaCy, and rewrites `lesson_segments` for the lesson inside one transaction
-(cascading to delete existing `segment_translations`/`tts_clips` — see
-`docs/decisions.md` on re-parse being destructive). Requires the lesson to
-have `script_text` (via `PUT /courses/:courseId/scripts`) or a `boxFileId`.
-Optional body `{ type: "segment" | "sentence" }`: `segment` packs sentences into
-~85–250 character segments; `sentence` makes one segment per sentence (tighter
-video sync). Omitted = what the lesson was parsed with last (`segment` if
-never), so re-parses — including the translation job's automatic ones — keep
-a sentence lesson in sentences. Stored per row in `lesson_segments.granularity`
-and shown as `granularity` on the lesson (course structure, lesson
-localization). Everything downstream (translation, audio, Segments.txt, audit)
-treats both the same. Needs a spaCy service with the granularity option — an
-older one fails the parse rather than silently returning segments. Returns
+Sync — lesson-level split. `splitLesson` (`src/services/parsing/splitLesson.ts`)
+applies the same rules as the course split job, then `parseLessonSegments`
+(`src/services/parsing/parseLessonSegments.ts`) reads the lesson's English
+script from `lessons.script_text` (falling back to Box via `boxFileId` only
+when `script_text` is null), splits it via spaCy, and rewrites
+`lesson_segments` in one transaction (cascading to delete existing
+`segment_translations`/`tts_clips` — see `docs/decisions.md` on re-parse
+being destructive). Body (optional) `{ type?: "segment" | "sentence",
+resplit?: boolean }`:
+- a lesson not split yet is split;
+- one already split — current or `stale` (script changed since) — is
+  re-split only with `resplit: true`; otherwise `409 { error, message,
+  readiness }` (readiness carries `loss`, what the re-split deletes);
+- no script → `400`; unknown lesson → `404`;
+- `409 { jobId, job }` while a translate, generate or split job is active
+  for any course the lesson is in.
+`segment` packs sentences into ~85–250 character segments; `sentence` makes
+one segment per sentence (tighter video sync). Omitted = what the lesson was
+split with last (`segment` if never). Stored per row in
+`lesson_segments.granularity` and shown as `granularity` on the lesson.
+Everything downstream (translation, audio, Segments.txt, audit) treats both
+the same. Needs a spaCy service with the granularity option — an older one
+fails the split rather than silently returning segments. Returns
 `{ lessonId, segmentCount, granularity, parsedAt }`.
 
 ---
@@ -376,14 +417,17 @@ null), a derived `status` (`not_translated` | `translated` | `audio_ready` |
 (translation older than that edit), `audioStale` (clip spoken from different
 text than the current translation, or older than the English edit) and `voiceChanged` (clip made with a voice other than
 the language's current one — the next generate redoes it; false when the
-language has no voice set). For `en` the source text is the translation. 404 if
-the lesson doesn't exist. This is what the frontend's lesson page renders.
+language has no voice set). For `en` the source text is the translation.
+`lesson.splitStatus` / `lesson.resplitLoss` as on `GET /courses/:courseId`.
+404 if the lesson doesn't exist. This is what the frontend's lesson page renders.
 
 ---
 
 ## `POST /lessons/:lessonId/translations/:targetLanguage`
 
-Sync — lesson-level "translate this lesson". `translateLessonSegments`
+Sync — lesson-level "translate this lesson". The lesson must be split from
+its current script — otherwise `400 { error, message, lessons: [{ lessonId,
+status, reason }] }`; translation never splits. `translateLessonSegments`
 (`src/services/translation/translateLessonSegments.ts`) pushes every segment
 (or only `segmentIds`, body optional) through DeepL again, overwriting
 existing `segment_translations` rows. Each call sends the whole English
@@ -629,10 +673,10 @@ persisted pipeline path.
 - `PUT /courses/:courseId/outputs/outline/:language` — body: the raw `.xlsx` (Content-Type `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), as built by the console's Excel export. Saved as `<course Box folder>/<LANG>/<courseId> Outline <LANG>.xlsx`; an existing file of that name gets a new version (same file id, history kept). → `{ fileId, path, unchanged }`. 400 no Box folder / not an .xlsx, 404 unknown course. Raw bodies are accepted only on this route (content-type parser scoped to its plugin).
 
 ### Course audio job
-- `POST /courses/:courseId/localizations/:targetLanguage/generate` → `202 { jobId, job }`. For one language (`en` too), into the course's Box folder, per lesson: writes `<Language> Segments.txt` (unchanged files skipped), then every missing clip (`<LANG>/<lessonId>/<Language> Clips/…`). Body `{ segmentsOnly: true }` writes the Segments.txt files only — no voice needed, no clips, no audit; lessons not written are in `skipped` with why. Body `{ scriptOnly: true }` does the same with `<Language> Script.txt` (next to Segments.txt): the full lesson script, unnumbered, the segments joined into one paragraph; `stats { scriptFiles }`. Both flags → 400. Lessons not fully translated are skipped (no DeepL). Re-running continues. Progress: `succeeded`, `failed`, `skipped`, `stats { segmentFiles, clips, characters }`. 400 no Box folder / no voice, 404, 409 active job. Audio jobs of one course run one after another in the order started (`pending` with phase `queued` while waiting); the console starts the ticked languages English first, then each target. Ends with the completeness audit below (phase `auditing`); the result is `progress.audit`, and a failed audit makes the job `failed`.
+- `POST /courses/:courseId/localizations/:targetLanguage/generate` → `202 { jobId, job }`. For one language (`en` too), into the course's Box folder, per lesson: writes `<Language> Segments.txt` (unchanged files skipped), then every missing clip (`<LANG>/<lessonId>/<Language> Clips/…`). Body `{ segmentsOnly: true }` writes the Segments.txt files only — no voice needed, no clips, no audit; lessons not written are in `skipped` with why. Body `{ scriptOnly: true }` does the same with `<Language> Script.txt` (next to Segments.txt): the full lesson script, unnumbered, the segments joined into one paragraph; `stats { scriptFiles }`. Both flags → 400. Lessons not fully translated are skipped (no DeepL). Re-running continues. Progress: `succeeded`, `failed`, `skipped`, `stats { segmentFiles, clips, characters }`. 400 no Box folder / no voice, 404, 409 active job for that language or an active split job for the course. Audio jobs of one course run one after another in the order started (`pending` with phase `queued` while waiting); the console starts the ticked languages English first, then each target. Ends with the completeness audit below (phase `auditing`); the result is `progress.audit`, and a failed audit makes the job `failed`.
 - `GET /courses/:courseId/localizations/:targetLanguage/audit` → `{ courseId, language, ok, checkedAt, lessons, lessonsOk, totals { segments, clipsInDb, clipsInBox }, problems[], warnings[] }`. Sync, read-only (Box read fresh, ~1 s per lesson). Problems, per lesson: not parsed; a segment with no active clip or more than one; a clip with no Box file id or failed QC; no lesson folder, `<Language> Segments.txt` or `<Language> Clips` folder in Box; a clip file 001…N missing in Box, or not the file the database points to. Course-level, translated languages only (no `lessonId`, prefixed with the check's name): `Outline:` every outline item (course name/description, section titles, lesson names/descriptions) translated and not outdated, and `<LANG>/<courseId> Outline <LANG>.xlsx` in Box, saved after the translation (a workbook whose "not translated yet" note shows English cells fails); `Quiz:` `<LANG>/Quiz Questions/<courseId> Quiz Questions <LANG>.xlsx` in Box. Warnings: gaps in lesson numbering (`…03_01`, `…03_03`), extra files in a Clips folder, lesson folders in Box not in the course. 400 no Box folder, 404.
 - `GET /courses/:courseId/characters?languages=fr,es` → `{ courseId, countedAt, english { characters, segments, segmentCharacters, unparsedLessons, unparsedCharacters, lessonsWithoutScript }, languages[] { language, translation { done, remaining } | null, audio { done, remaining, remainingEstimated }, expansionRatio } }`. Computed on demand (nothing stored), read-only. English = parsed segments + scripts of unparsed lessons. `translation` is in English characters (DeepL bills the source; null for `en`). `audio` is spoken characters (ElevenLabs): done = active clips; remaining = segments with no active clip (same rule as the audio job), using the translation when there is one, otherwise English × `expansionRatio` (this course's translated/English ratio, else all courses', else 1) — that estimated part is `remainingEstimated`. Default languages: `en` + every language with a voice or translation setting. 400 bad language code, 404.
-- `GET /courses/:courseId/jobs` — the course's latest 20 jobs (translate + generate), newest first, so a page can resume polling.
+- `GET /courses/:courseId/jobs` — the course's latest 20 jobs (split + translate + generate), newest first, so a page can resume polling.
 
 ### Box status
 - `GET /storage/box/status` → `{ connected, account: { id, name, login } }` — signs in and reports the account. With the Box app's client-credentials login this is the app's service account: its `login` must be an Editor on each course folder. 502 with Box's message when sign-in fails.

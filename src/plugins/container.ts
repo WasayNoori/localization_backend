@@ -27,6 +27,9 @@ import type { IRequestAuthenticator } from "../interfaces/IRequestAuthenticator.
 import { ApiKeyAuthenticator } from "../services/auth/ApiKeyAuthenticator.js";
 import { CourseTranslationJobResumer } from "../services/jobs/CourseTranslationJobResumer.js";
 import { CourseAudioJobResumer } from "../services/jobs/CourseAudioJobResumer.js";
+import { CourseSplitJobResumer } from "../services/jobs/CourseSplitJobResumer.js";
+import type { ILessonReadinessService } from "../interfaces/ILessonReadinessService.js";
+import { DbLessonReadinessService } from "../services/readiness/DbLessonReadinessService.js";
 import type { ILessonOutputStore } from "../interfaces/ILessonOutputStore.js";
 import { LocalFolderLessonOutputStore } from "../services/output/LocalFolderLessonOutputStore.js";
 import type { IClipStore } from "../interfaces/IClipStore.js";
@@ -59,6 +62,8 @@ declare module "fastify" {
     /** Picks the sense of ambiguous terms per segment, before translation. */
     termSenseResolver: ITermSenseResolver;
     scriptProofreader: IScriptProofreader;
+    /** Whether lessons are split (no-script / not-split / split / stale) — the split job and translation ask it. */
+    lessonReadiness: ILessonReadinessService;
     /** Null when LOCAL_OUTPUT_ROOT isn't set. */
     lessonOutputStore: ILessonOutputStore | null;
     /** monday.com, read-only (course boards). */
@@ -110,6 +115,8 @@ export const container = fp(async (app: FastifyInstance) => {
   app.decorate("translationReviewer", translationReviewer);
   app.decorate("termSenseResolver", new ClaudeTermSenseResolver(secretsProvider, env.ANTHROPIC_REVIEW_MODEL));
   app.decorate("scriptProofreader", new ClaudeScriptProofreader(secretsProvider, env.ANTHROPIC_REVIEW_MODEL));
+  const lessonReadiness = new DbLessonReadinessService(db);
+  app.decorate("lessonReadiness", lessonReadiness);
 
   const lessonOutputStore = env.LOCAL_OUTPUT_ROOT ? new LocalFolderLessonOutputStore(env.LOCAL_OUTPUT_ROOT) : null;
   app.decorate("lessonOutputStore", lessonOutputStore);
@@ -124,9 +131,9 @@ export const container = fp(async (app: FastifyInstance) => {
       translationService,
       translationReviewer,
       termSenseResolver: app.termSenseResolver,
-      nlpService,
-      scriptProofreader: app.scriptProofreader,
+      lessonReadiness,
     }),
+    new CourseSplitJobResumer({ db, nlpService, fileStorageService, lessonReadiness, scriptProofreader: app.scriptProofreader }),
     new CourseAudioJobResumer({
       db,
       translationService,

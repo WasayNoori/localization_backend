@@ -71,14 +71,30 @@ implementation wired in `container.ts`.
 
 ## To change how a course translation job runs
 Fan-out + resume rule: `src/services/translation/translateCourseLessons.ts`.
-Job row, conflict check, queue:
-`src/services/jobs/courseTranslationJob.ts`. Restart recovery: see below.
+Job row, conflict check: `src/services/jobs/courseTranslationJob.ts`; the
+per-course queue it shares with split jobs: `courseJobQueue.ts`. Restart
+recovery: see below.
+
+## To change what counts as "split" / "stale" (and what blocks translation)
+The rule: `classifyLesson` in `src/services/readiness/lessonReadiness.ts`
+(also the reason wording and `LessonsNotSplitError`). The queries (and the
+re-split loss counts): `DbLessonReadinessService.ts`. Translation's gates:
+`assertCourseSplit` / `assertLessonSplit`, called from
+`courseTranslationJob.ts`, `translateCourseLessons.ts`,
+`translateLessonSegments.ts`. Console wording: `front-end/src/lib/localization/split-readiness.ts`.
+
+## To change how a course split job runs
+What happens to each lesson (split / re-split / skip): `planCourseSplit`
+(`src/services/parsing/planCourseSplit.ts`) — the dryRun preview uses the
+same function. Job row, conflicts, run loop: `src/services/jobs/courseSplitJob.ts`.
+Proofreading step and the lesson-level rules (`resplit` flag, job conflicts):
+`src/services/parsing/splitLesson.ts`.
 
 ## To change what happens to jobs after a server restart
 Startup loop, resume cap, failure reasons:
 `src/services/jobs/resumeInterruptedJobs.ts` (run on `onReady` by
 `src/plugins/job-resume.ts`). Per job kind: its `IJobResumer`
-(`CourseTranslationJobResumer`, `CourseAudioJobResumer` — voice check —,
+(`CourseTranslationJobResumer`, `CourseSplitJobResumer`, `CourseAudioJobResumer` — voice check —,
 `modules/quiz/QuizJobResumer`). A new job kind: split its start function
 into insert + `enqueue…Job(deps, job)` and push a resumer into
 `app.jobResumers` (core: `container.ts`; module: its `index.ts`).

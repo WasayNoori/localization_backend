@@ -19,7 +19,8 @@
     "audio:generate": "tsx --env-file-if-exists=.env src/scripts/generate-audio.ts",
     "box:lesson-folders": "tsx --env-file-if-exists=.env src/scripts/copy-lesson-folders.ts",
     "users:create": "tsx --env-file-if-exists=.env src/scripts/create-user.ts",
-    "french:import": "tsx --env-file-if-exists=.env src/scripts/import-french-segments.ts"
+    "french:import": "tsx --env-file-if-exists=.env src/scripts/import-french-segments.ts",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
     "@azure/identity": "^4.13.1",
@@ -36,6 +37,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/node": "^20.14.0",
     "drizzle-kit": "^0.24.0",
     "tsx": "^4.16.0",

@@ -314,8 +314,8 @@
 		</ul>
 		{#if r.needsReparse.length}
 			<div class="warn">
-				<strong>{r.needsReparse.length} lesson(s) already parsed got a new script.</strong> Translate re-parses them only while they have
-				no translations or audio; otherwise re-parse them on the lesson page (that deletes their translations and audio):
+				<strong>{r.needsReparse.length} lesson(s) already split got a new script.</strong> Translation is blocked until they're re-split —
+				on the course page (Split scripts, "re-split" ticked) or on each lesson page. Re-splitting deletes their translations and audio:
 				<ul>{#each r.needsReparse as id (id)}<li><a href="/courses/{encodeURIComponent(r.courseId)}/lessons/{encodeURIComponent(id)}">{lessonLabel(id)}</a></li>{/each}</ul>
 			</div>
 		{/if}

@@ -466,8 +466,8 @@ no external queue/broker.
 | `id`              | uuid, PK    | `gen_random_uuid()`                                                    |
 | `scope`           | text        | `'course'` only for now. Stored as text, not a hardcoded enum, in case lesson-level scope is ever job-tracked too |
 | `target_id`       | text        | The course ID this job runs against                                    |
-| `type`            | text        | `'parse'` \| `'generate'`                                              |
-| `target_language` | text, null  | Set when `type = 'generate'`; null for `'parse'`                       |
+| `type`            | text        | `'parse'` (course split) \| `'translate'` \| `'generate'` (modules add their own, e.g. `'quiz'`) |
+| `target_language` | text, null  | Set for `'translate'` / `'generate'`; null for `'parse'` (a split is language-independent) |
 | `status`          | text        | `'pending'` \| `'running'` \| `'completed'` \| `'failed'`               |
 | `progress`        | jsonb       | `{ succeeded: string[], failed: { lessonId: string, error: string }[], total: number }` |
 | `created_at`      | timestamptz | default `now()`                                                        |

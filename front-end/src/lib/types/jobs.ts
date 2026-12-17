@@ -1,7 +1,7 @@
 // Mirrors the backend processing_jobs (GET /jobs/:jobId, GET /courses/:courseId/jobs).
 
 export type JobStatus = 'pending' | 'running' | 'completed' | 'failed';
-/** translate = course translation, generate = course audio. */
+/** translate = course translation, generate = course audio, parse = course split. */
 export type JobType = 'translate' | 'generate' | 'parse';
 
 export interface JobProgress {
@@ -12,7 +12,7 @@ export interface JobProgress {
 	options?: Record<string, string>;
 	/** Whole-job failure (crash, restart). Per-lesson failures are in `failed`. */
 	error?: string;
-	/** Audio: { segmentFiles, clips, characters }; translation: { proofread, fixesApplied, parsed }. */
+	/** Audio: { segmentFiles, clips, characters }; split: { proofread, fixesApplied, split, resplit }; translation: { termsChecked, termsUnclear }. */
 	stats?: Record<string, number>;
 	/** What the job is doing now ("queued", "checking scripts", "translating scripts", "done"…). */
 	phase?: string;

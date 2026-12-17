@@ -1,7 +1,7 @@
 <script lang="ts">
 	// How a lesson's script is split: segments (sentences packed into ~85–250
 	// characters) or one segment per sentence (tighter video sync).
-	// `allowKeep` adds "as parsed" — each lesson keeps the split it has.
+	// `allowKeep` adds "as split" — each lesson keeps the split it has.
 	import type { SplitType } from '$lib/types/catalog';
 
 	interface Props {
@@ -16,7 +16,7 @@
 <label class="split" title="Segments pack sentences into ~85–250 characters; Sentences gives one segment per sentence (closer video sync, more clips).">
 	<span>{label}</span>
 	<select bind:value {disabled}>
-		{#if allowKeep}<option value="">As parsed (new: segments)</option>{/if}
+		{#if allowKeep}<option value="">As split (new: segments)</option>{/if}
 		<option value="segment">Segments</option>
 		<option value="sentence">Sentences</option>
 	</select>

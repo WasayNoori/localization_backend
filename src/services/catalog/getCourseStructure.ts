@@ -12,6 +12,13 @@ import {
 } from "../../db/schema.js";
 import { courseTitlesStale, lessonTitlesStale } from "../translation/translateScaffolding.js";
 import { getLocalizationCoverage, sumCoverage, type LanguageCoverage } from "./getLocalizationCoverage.js";
+import type {
+  CourseReadinessCounts,
+  LessonReadiness,
+  LessonReadinessStatus,
+  ResplitLoss,
+} from "../../interfaces/ILessonReadinessService.js";
+import { countReadiness } from "../readiness/lessonReadiness.js";
 
 export interface CourseStructureLesson {
   id: string;
@@ -169,5 +176,34 @@ export async function getCourseStructure(db: Database, courseId: string): Promis
       lessons: memberRows.filter((m) => m.sectionId === s.id).map(toLesson),
     })),
     unsectionedLessons: memberRows.filter((m) => m.sectionId === null).map(toLesson),
+  };
+}
+
+export type CourseStructureLessonWithReadiness = CourseStructureLesson & {
+  /** no-script | not-split | split | stale — see ILessonReadinessService. */
+  splitStatus: LessonReadinessStatus;
+  /** What re-splitting would delete; null unless split or stale. */
+  resplitLoss: ResplitLoss | null;
+};
+
+export type CourseStructureWithReadiness = Omit<CourseStructure, "sections" | "unsectionedLessons"> & {
+  /** Per-status lesson counts; translation needs every lesson split. */
+  readiness: CourseReadinessCounts;
+  sections: (Omit<CourseStructureSection, "lessons"> & { lessons: CourseStructureLessonWithReadiness[] })[];
+  unsectionedLessons: CourseStructureLessonWithReadiness[];
+};
+
+/** Adds each lesson's split status (and the course's counts) from the readiness service's answer for the course. */
+export function withReadiness(structure: CourseStructure, readiness: LessonReadiness[]): CourseStructureWithReadiness {
+  const byId = new Map(readiness.map((r) => [r.lessonId, r]));
+  const add = (l: CourseStructureLesson): CourseStructureLessonWithReadiness => {
+    const r = byId.get(l.id);
+    return { ...l, splitStatus: r?.status ?? "no-script", resplitLoss: r?.loss ?? null };
+  };
+  return {
+    ...structure,
+    readiness: countReadiness(readiness),
+    sections: structure.sections.map((s) => ({ ...s, lessons: s.lessons.map(add) })),
+    unsectionedLessons: structure.unsectionedLessons.map(add),
   };
 }

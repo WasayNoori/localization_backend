@@ -2,7 +2,9 @@
 	import { onDestroy } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { fetchClipAudio } from '$lib/api/clips';
-	import { generateLessonLocalization, parseLesson, translateLesson } from '$lib/api/lessons';
+	import { generateLessonLocalization, splitLesson, translateLesson } from '$lib/api/lessons';
+	import { describeLoss } from '$lib/localization/split-readiness';
+	import { STALE_SPLIT_LABEL } from '$lib/localization/status-labels';
 	import SplitTypeSelect from '$lib/components/split-type-select.svelte';
 	import type { SplitType } from '$lib/types/catalog';
 	import { editSegmentText, overrideSegmentTranslation, retranslateSegment } from '$lib/api/segments';
@@ -35,7 +37,11 @@
 	let busy = $state(false);
 	let requestOpen = $state(false);
 	let confirmReparse = $state(false);
-	/** Split for the next parse; starts as the lesson's own (segments for a new lesson). */
+	/** Translation needs the lesson split from its current script (backend rule); the reason when it isn't. */
+	const translateBlocked = $derived(
+		lesson.splitStatus === 'split' ? null : lesson.splitStatus === 'stale' ? `${STALE_SPLIT_LABEL} — re-split it first` : 'Split the script first'
+	);
+	/** Split for the next split; starts as the lesson's own (segments for a new lesson). */
 	let splitType = $state<SplitType | ''>('segment');
 	$effect.pre(() => {
 		splitType = lesson.granularity ?? 'segment';
@@ -207,12 +213,14 @@
 			};
 		});
 
-	const parse = () => {
+	const split = () => {
 		confirmReparse = false;
-		act('Parsing script…', async () => {
-			const r = await parseLesson(lesson.id, splitType || undefined);
+		// Already split (stale or switching granularity): the confirmation was the resplit consent.
+		const resplit = lesson.splitStatus === 'split' || lesson.splitStatus === 'stale';
+		act(resplit ? 'Re-splitting script…' : 'Splitting script…', async () => {
+			const r = await splitLesson(lesson.id, { type: splitType || undefined, resplit });
 			selected = [];
-			return { kind: 'success', title: 'Parsed', lines: [`${r.segmentCount} ${r.granularity === 'sentence' ? 'sentences' : 'segments'}`] };
+			return { kind: 'success', title: resplit ? 'Re-split' : 'Split', lines: [`${r.segmentCount} ${r.granularity === 'sentence' ? 'sentences' : 'segments'}`] };
 		});
 	};
 
@@ -300,7 +308,8 @@
 		/>
 		<p class="meta">
 			<span class="mono">{lesson.id}</span> · {segments.length} {lesson.granularity === 'sentence' ? 'segments (one per sentence)' : 'segments'}
-			{#if lesson.parsedAt}· parsed {new Date(lesson.parsedAt).toLocaleDateString()}{/if}
+			{#if lesson.parsedAt}· split {new Date(lesson.parsedAt).toLocaleDateString()}{/if}
+			{#if lesson.splitStatus === 'stale'}<span class="badge-stale">{STALE_SPLIT_LABEL}</span>{/if}
 		</p>
 		{#if lesson.tags.length}
 			<ul class="tags" aria-label="Tags">
@@ -308,32 +317,38 @@
 			</ul>
 		{/if}
 	</div>
-	<button type="button" class="btn btn-primary" disabled={busy || segments.length === 0} onclick={() => (requestOpen = true)}>
+	<button
+		type="button"
+		class="btn btn-primary"
+		title={translateBlocked ?? undefined}
+		disabled={busy || segments.length === 0 || !!translateBlocked}
+		onclick={() => (requestOpen = true)}
+	>
 		Request lesson translation
 	</button>
 </div>
 
-{#if !lesson.parsedAt}
+{#if lesson.splitStatus === 'not-split' || lesson.splitStatus === 'no-script'}
 	<div class="banner">
-		{#if lesson.hasScript}
+		{#if lesson.splitStatus === 'not-split'}
 			<span>This lesson's script hasn't been split into segments yet.</span>
 			<SplitTypeSelect bind:value={splitType} disabled={busy} />
-			<button type="button" class="btn btn-sm" disabled={busy} onclick={parse}>Parse script</button>
+			<button type="button" class="btn btn-sm" disabled={busy} onclick={split}>Split script</button>
 		{:else}
 			<span>This lesson has no script yet. <a href="/courses/import?courseId={encodeURIComponent(data.course.id)}&mode=files">Upload it</a> as <span class="mono">{lesson.id}.txt</span>.</span>
 		{/if}
 	</div>
-{:else if lesson.parseStale}
+{:else if lesson.splitStatus === 'stale'}
 	<div class="banner warn">
-		<span>The script changed after these segments were made.</span>
+		<span>The script changed after these segments were made. Translation is blocked until the lesson is re-split.</span>
 		<SplitTypeSelect bind:value={splitType} disabled={busy} />
-		<button type="button" class="btn btn-sm" disabled={busy} onclick={() => (confirmReparse = true)}>Re-parse…</button>
+		<button type="button" class="btn btn-sm" disabled={busy} onclick={() => (confirmReparse = true)}>Re-split…</button>
 	</div>
 {:else if lesson.granularity}
 	<div class="banner subtle">
 		<span>Split into {splitLabel(lesson.granularity)}.</span>
 		<SplitTypeSelect bind:value={splitType} disabled={busy} label="Change to" />
-		<button type="button" class="btn btn-sm" disabled={busy || !switching} onclick={() => (confirmReparse = true)}>Re-parse…</button>
+		<button type="button" class="btn btn-sm" disabled={busy || !switching} onclick={() => (confirmReparse = true)}>Re-split…</button>
 	</div>
 {/if}
 
@@ -358,15 +373,15 @@
 			</label>
 			<span class="muted">{selectedVisible.length === 0 ? 'No segments selected' : `${selectedVisible.length} selected`}</span>
 			{#if !isSource}
-				<button type="button" class="btn btn-sm" disabled={busy || selectedVisible.length === 0} onclick={() => translateSegments(selectedVisible)}>
+				<button type="button" class="btn btn-sm" title={translateBlocked ?? undefined} disabled={busy || !!translateBlocked || selectedVisible.length === 0} onclick={() => translateSegments(selectedVisible)}>
 					Translate selected
 				</button>
 				{#if changedIds.length}
 					<button
 						type="button"
 						class="btn btn-sm"
-						disabled={busy}
-						title="Segments whose English was edited after they were translated. Text only — regenerate their audio afterwards."
+						disabled={busy || !!translateBlocked}
+						title={translateBlocked ?? 'Segments whose English was edited after they were translated. Text only — regenerate their audio afterwards.'}
 						onclick={() => translateSegments(changedIds)}
 					>
 						Translate changed ({changedIds.length})
@@ -492,7 +507,7 @@
 								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => acceptAsIs(s)}>Accept as is</button>
 							{/if}
 						{:else if !s.translation}
-							<button type="button" class="btn btn-sm" disabled={busy} onclick={() => translateSegments([s.id])}>Translate</button>
+							<button type="button" class="btn btn-sm" title={translateBlocked ?? undefined} disabled={busy || !!translateBlocked} onclick={() => translateSegments([s.id])}>Translate</button>
 						{/if}
 						{#if isSource}
 							<button
@@ -525,10 +540,10 @@
 
 <ConfirmDialog
 	open={confirmReparse}
-	title={switching ? `Split this lesson into ${splitLabel(splitType || 'segment')}?` : 'Re-parse this lesson?'}
-	message={`Re-parsing rebuilds the ${splitLabel(splitType || 'segment')} from the current script and deletes every translation and audio clip for this lesson, in all languages — they have to be translated and voiced again (DeepL and ElevenLabs cost). Box files aren't deleted: clips get new versions.`}
-	confirmLabel="Re-parse and delete"
-	onconfirm={parse}
+	title={switching ? `Split this lesson into ${splitLabel(splitType || 'segment')}?` : 'Re-split this lesson?'}
+	message={`Re-splitting rebuilds the ${splitLabel(splitType || 'segment')} from the current script and deletes ${lesson.resplitLoss ? describeLoss(lesson.resplitLoss) : 'every translation and audio clip'} for this lesson, in all languages — they have to be translated and voiced again (DeepL and ElevenLabs cost). Box files aren't deleted: clips get new versions.`}
+	confirmLabel="Re-split and delete"
+	onconfirm={split}
 	onclose={() => (confirmReparse = false)}
 />
 
@@ -556,6 +571,15 @@
 	.desc {
 		margin: 6px 0 0;
 		color: var(--color-text-secondary);
+	}
+	.badge-stale {
+		margin-left: 6px;
+		padding: 1px 8px;
+		border-radius: 999px;
+		font-size: 12px;
+		font-weight: 600;
+		background: var(--color-draft-bg);
+		color: var(--color-draft-text);
 	}
 	.meta {
 		margin: 6px 0 0;

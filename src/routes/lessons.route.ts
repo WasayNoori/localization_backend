@@ -6,7 +6,9 @@ import { VoiceNotConfiguredError } from "../interfaces/IvoiceSettingsProvider.js
 import { eq } from "drizzle-orm";
 import { lessons } from "../db/schema.js";
 import { generateLocalizationForLesson } from "../services/generation/generateLocalizationForLesson.js";
-import { parseLessonSegments } from "../services/parsing/parseLessonSegments.js";
+import { splitLesson, SplitLessonError } from "../services/parsing/splitLesson.js";
+import { JobConflictError } from "../services/jobs/courseJobQueue.js";
+import { LessonsNotSplitError } from "../services/readiness/lessonReadiness.js";
 import { translateLessonSegments, TranslateLessonError } from "../services/translation/translateLessonSegments.js";
 import { getLessonLocalization } from "../services/catalog/getLessonLocalization.js";
 import { currentVoiceIdFor } from "../services/generation/findMissingSegments.js";
@@ -64,14 +66,17 @@ export async function lessonsRoute(app: FastifyInstance) {
     {
       schema: {
         description:
-          "Parses a lesson's English script (lessons.script_text, falling back to Box via boxFileId) into lesson_segments via " +
-          "spaCy — one transaction, rewriting all segments for the lesson. Re-parsing is destructive: it " +
-          "cascades to delete existing segment_translations/tts_clips for this lesson across every " +
-          "language. Requires scriptText (PUT /courses/:courseId/scripts) or boxFileId to be set. Body " +
-          "{ type?: 'segment' | 'sentence' }: 'segment' packs sentences into ~85-250 character segments, " +
-          "'sentence' makes one segment per sentence (tighter video sync). Omitted = what the lesson was " +
-          "parsed with last ('segment' if never). Everything downstream treats both the same. Returns " +
-          "{ lessonId, segmentCount, granularity, parsedAt }.",
+          "Splits a lesson's English script (lessons.script_text, falling back to Box via boxFileId) into " +
+          "lesson_segments via spaCy — one transaction. Same rules as the course split job " +
+          "(POST /courses/:courseId/parse): a lesson not split yet is split; one already split — current or " +
+          "stale (script changed since the split) — is re-split only with resplit: true, because re-splitting " +
+          "cascades to delete its segment_translations/tts_clips in every language (GET " +
+          "/lessons/:lessonId/localizations/:lang shows splitStatus and resplitLoss first). Body " +
+          "{ type?: 'segment' | 'sentence', resplit?: boolean }: 'segment' packs sentences into ~85-250 " +
+          "character segments, 'sentence' makes one segment per sentence. Omitted type = what the lesson was " +
+          "split with last ('segment' if never). Returns { lessonId, segmentCount, granularity, parsedAt }. " +
+          "400 no script; 404 unknown lesson; 409 re-split not confirmed (with readiness), or a translate, " +
+          "generate or split job is active for a course the lesson is in (with the job).",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -83,28 +88,36 @@ export async function lessonsRoute(app: FastifyInstance) {
         body: {
           type: "object",
           additionalProperties: false,
-          properties: { type: { type: "string", enum: ["segment", "sentence"] } },
+          properties: { type: { type: "string", enum: ["segment", "sentence"] }, resplit: { type: "boolean" } },
         },
       },
       preValidation: defaultEmptyBody,
     },
     async (request, reply) => {
       const { lessonId } = request.params as { lessonId: string };
-      const { type } = request.body as { type?: SegmentGranularity };
+      const { type, resplit } = request.body as { type?: SegmentGranularity; resplit?: boolean };
 
       try {
-        const result = await parseLessonSegments(
+        const result = await splitLesson(
           {
             db: app.db,
             fileStorageService: app.fileStorageService,
             nlpService: app.nlpService,
+            lessonReadiness: app.lessonReadiness,
           },
           lessonId,
-          { granularity: type }
+          { granularity: type, resplit }
         );
 
         return reply.send(result);
       } catch (err) {
+        if (err instanceof SplitLessonError) {
+          const error = err.statusCode === 404 ? "NotFound" : err.statusCode === 409 ? "Conflict" : "BadRequest";
+          return reply.code(err.statusCode).send({ error, message: err.message, readiness: err.readiness });
+        }
+        if (err instanceof JobConflictError) {
+          return reply.code(409).send({ error: "Conflict", message: err.message, jobId: err.job.id, job: err.job });
+        }
         request.log.error(err, "Lesson parse failed");
         return reply.code(500).send({
           error: "InternalError",
@@ -124,7 +137,8 @@ export async function lessonsRoute(app: FastifyInstance) {
           "audioStale (clip spoken from different text than the current translation, or older than an English edit), " +
           "translationStale (translation older than an English edit — PUT /segments/:id), sourceEditedAt, and voiceChanged (clip made " +
           "with a voice other than the language's current one — generate redoes it). For 'en' the source text " +
-          "is the translation. 404 if the lesson doesn't exist.",
+          "is the translation. lesson.splitStatus (no-script | not-split | split | stale) and lesson.resplitLoss " +
+          "({ segments, translations: { lang: n }, activeClips } — what a re-split deletes). 404 if the lesson doesn't exist.",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -136,7 +150,7 @@ export async function lessonsRoute(app: FastifyInstance) {
     async (request, reply) => {
       const { lessonId, language } = request.params as { lessonId: string; language: string };
       const voiceId = await currentVoiceIdFor(app.voiceSettingsProvider, language);
-      const result = await getLessonLocalization(app.db, lessonId, language, voiceId);
+      const result = await getLessonLocalization(app.db, app.lessonReadiness, lessonId, language, voiceId);
       if (!result) {
         return reply.code(404).send({ error: "NotFound", message: `No lesson with id "${lessonId}"` });
       }
@@ -153,8 +167,9 @@ export async function lessonsRoute(app: FastifyInstance) {
           "Translates every segment of the lesson (or only segmentIds) via DeepL with the full lesson script " +
           "as context, overwriting existing translations. Text only — never touches audio; audioStale lists " +
           "segments whose current audio no longer matches the new text (regenerate via the generate endpoint " +
-          "with segmentId + force). Sync, per-segment: failures land in errors[]. 400 if the lesson doesn't " +
-          "exist, has no segments, segmentIds aren't in it, or targetLanguage is 'en'.",
+          "with segmentId + force). Sync, per-segment: failures land in errors[]. The lesson must be split from its " +
+          "current script — never splits; otherwise 400 with lessons: [{ lessonId, status, reason }]. 400 also if " +
+          "the lesson doesn't exist, has no segments, segmentIds aren't in it, or targetLanguage is 'en'.",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -184,6 +199,7 @@ export async function lessonsRoute(app: FastifyInstance) {
             translationService: app.translationService,
             translationReviewer: app.translationReviewer,
             termSenseResolver: app.termSenseResolver,
+            lessonReadiness: app.lessonReadiness,
           },
           lessonId,
           targetLanguage,
@@ -191,6 +207,9 @@ export async function lessonsRoute(app: FastifyInstance) {
         );
         return reply.send(result);
       } catch (err) {
+        if (err instanceof LessonsNotSplitError) {
+          return reply.code(400).send({ error: "BadRequest", message: err.message, lessons: err.lessons });
+        }
         if (err instanceof TranslateLessonError) {
           return reply.code(400).send({ error: "BadRequest", message: err.message });
         }

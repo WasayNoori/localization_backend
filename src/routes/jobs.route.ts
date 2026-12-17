@@ -9,8 +9,8 @@ export async function jobsRoute(app: FastifyInstance) {
     {
       schema: {
         description:
-          "The course's most recent processing jobs (newest first, up to 20) — translation ('translate') and " +
-          "audio ('generate') per language — so a page can show and resume polling jobs that are still running.",
+          "The course's most recent processing jobs (newest first, up to 20) — split ('parse', no language), " +
+          "translation ('translate') and audio ('generate') per language — so a page can show and resume polling jobs that are still running.",
         security: [{ apiKey: [] }],
         params: { type: "object", required: ["courseId"], properties: { courseId: { type: "string" } } },
       },

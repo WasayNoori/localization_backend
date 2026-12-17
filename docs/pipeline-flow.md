@@ -15,7 +15,7 @@ Should cover:
 
 ---
 
-## Where the job boundary sits (translation built; parse/generate jobs not yet)
+## Where the job boundary sits
 
 Lesson-level parse/generate are synchronous — call in, work happens, result
 comes back in the same request. Course-level parse/generate fan out across
@@ -49,9 +49,9 @@ languages run as separate jobs in parallel), and progress also has
 `skipped` (not parsed / already translated). Startup resumes jobs a restart
 interrupted (same job, re-enqueued in creation order; see
 `resumeInterruptedJobs`) — or fails them with a reason (3+ restarts, voice
-changed, unknown type). **Not yet built:** course-level parse and generate
-jobs. Loading + parsing a whole course's scripts is a CLI for now
-(`npm run scripts:load -- <courseId> <folder> --parse`).
+changed, unknown type). **Also built:** the course split job
+(`POST /courses/:courseId/parse`, type `parse`, no language — see "Split
+stage" below) and the course audio job (`generate`).
 
 ## Outputs stage (local folder until Box is decided)
 
@@ -95,8 +95,31 @@ decisions.md, "Scripts are proofread…"); its report is
    `box_file_id` only as a fallback), calls spaCy, and rewrites
    `lesson_segments` in one transaction, setting `parsed_at`.
 3. If a later import changes a parsed lesson's script, it's listed in
-   `needsReparse` and shows `parseStale` on `GET /courses/:courseId` —
-   re-parse stays an explicit call because it deletes translations/audio.
+   `needsReparse` and shows `splitStatus: "stale"` on `GET /courses/:courseId` —
+   re-splitting stays an explicit choice because it deletes translations/audio.
+
+## Split stage (its own step, before translation)
+
+Readiness per lesson comes from one place, `ILessonReadinessService`
+(`DbLessonReadinessService`): `no-script` | `not-split` | `split` | `stale`
+(script changed after the split), plus what a re-split would delete.
+`GET /courses/:courseId` carries `readiness` counts and per-lesson
+`splitStatus`; the lesson localization view carries the lesson's.
+
+`POST /courses/:courseId/parse` `{ granularity?, proofread?, resplitStale? }`
+→ job (type `parse`, on the same per-course queue as translate jobs):
+1. Readiness is read at run time and planned (`planCourseSplit`): not split →
+   split; stale → re-split only with `resplitStale`; split → skipped; no
+   script → skipped and listed.
+2. Per lesson to split: proofread first if asked (Claude; only scripts never
+   proofread — `script_source_text` null; mechanical fixes applied, the rest
+   in `progress.review`), then `parseLessonSegments`.
+3. `?dryRun=true` returns the same plan with the loss per re-split lesson
+   (segments, translations per language, active clips) and changes nothing.
+Refused (409) while a split, translate or generate job is active for the
+course; a generate job is refused while a split runs. Lesson level:
+`POST /lessons/:lessonId/parse` follows the same rules — an already-split
+lesson (stale or not) needs `resplit: true`.
 
 ---
 
@@ -195,11 +218,11 @@ generate loop uses for a never-yet-translated segment), but never touches
 separate, explicit call back into the generate loop above (`segmentId` +
 `force: true`) — see `docs/decisions.md`.
 ## Course translation job (the console's "Translate")
-`POST /courses/:courseId/translations/:lang` `{ proofread?, mode? }` → job:
-1. `prepareCourseScripts` — typo check (if `proofread`) of scripts never
-   checked (`script_source_text` null), then parse lessons not parsed (or
-   whose script changed and that have nothing to lose). Shared by all languages.
-   Then, when active ambiguous terms exist, `checkLessonTerms` per lesson:
+`POST /courses/:courseId/translations/:lang` `{ mode? }` → job. Every lesson
+must be split first: at the request (400 with `lessons: [{ lessonId, status,
+reason }]`, no job) and again when the job starts running (a queued job whose
+course changed fails with that list). Translation never splits or proofreads.
+1. When active ambiguous terms exist, `checkLessonTerms` per lesson:
    Claude decides the sense of each ambiguous term in segments without a
    decision (phase `checking ambiguous terms`; stats `termsChecked`,
    `termsUnclear`). Shared by all languages.
@@ -216,4 +239,7 @@ separate, explicit call back into the generate loop above (`segmentId` +
    Every DeepL result also gets the length check (`lengthCheck.ts`): shorter
    than 75% of the English → retried twice; still short → `length_warning`,
    not voiced, retried by the next "missing" run.
-Jobs of one course queue (status `pending`) behind each other.
+Split and translate jobs of one course queue (status `pending`) behind each
+other (`courseJobQueue.ts`); audio jobs have their own queue. Lesson-level
+translation (`POST /lessons/:lessonId/translations/:lang`) applies the same
+split check to its lesson.

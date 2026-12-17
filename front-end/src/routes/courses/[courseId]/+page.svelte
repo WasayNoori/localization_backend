@@ -14,25 +14,23 @@
 	import { TILE_NAME_MAX_CHARS, isTooLongForTile } from '$lib/config/limits';
 	import { buildScaffoldingExport, downloadScaffoldingExport, outlineReadiness } from '$lib/localization/scaffolding-export';
 	import { buildOutlineWorkbook, downloadOutlineWorkbook } from '$lib/localization/outline-excel-export';
-	import { getLessonLocalization, parseLesson } from '$lib/api/lessons';
+	import { getLessonLocalization, splitLesson } from '$lib/api/lessons';
 	import CourseStatusPill from '$lib/components/course-status-pill.svelte';
 	import CoverageBar from '$lib/components/coverage-bar.svelte';
 	import LanguageChips from '$lib/components/language-chips.svelte';
-	import ParseLessonsPanel from '$lib/components/parse-lessons-panel.svelte';
 	import RequestDialog from '$lib/components/request-dialog.svelte';
 	import ResultNotice from '$lib/components/result-notice.svelte';
 	import { DEFAULT_LANGUAGE, TARGET_LANGUAGES, findAudioLanguage, findLanguage } from '$lib/config/languages';
 	import { audioPercent, coverageFor } from '$lib/localization/coverage';
 	import { describeOutcomes, runLessonRequest, type LessonRequestAction } from '$lib/localization/lesson-request';
-	import { unparsedLessonIds } from '$lib/localization/parse-lessons';
-	import { lessonStage, lessonStageLabel } from '$lib/localization/status-labels';
+	import { describeLoss } from '$lib/localization/split-readiness';
+	import { STALE_SPLIT_LABEL, lessonStageLabel } from '$lib/localization/status-labels';
 	import type { CourseStructureLesson, CourseStructureSection } from '$lib/types/catalog';
 	import type { Notice } from '$lib/types/notice';
 
 	let { data } = $props();
 	const course = $derived(data.course);
 	const lessonTotal = $derived(course.sections.reduce((n, s) => n + s.lessons.length, 0));
-	const unparsed = $derived(unparsedLessonIds(course.sections));
 
 	// Which language names/descriptions are shown in (?lang=); untranslated ones fall back to muted English.
 	const titleLang = $derived(findLanguage(page.url.searchParams.get('lang'))?.code ?? 'en');
@@ -135,12 +133,13 @@
 			busy = false;
 		}
 	}
-	const lessonNameOf = (id: string) =>
-		course.sections.flatMap((s) => s.lessons).find((l) => l.id === id)?.lessonName ?? id;
-
 	let notice = $state<Notice | null>(null);
 	let busy = $state(false);
 	let requestFor = $state<{ lesson: CourseStructureLesson; number: string } | null>(null);
+	/** Lesson waiting for the re-split confirmation (its script changed after the split). */
+	let resplitFor = $state<CourseStructureLesson | null>(null);
+	/** CSS class per split status (styles below). */
+	const STAGE_CLASS = { split: 'parsed', stale: 'parsed', 'not-split': 'unparsed', 'no-script': 'noscript' } as const;
 
 	let exporting = $state(false);
 	// The outline goes to Box only once it's fully translated (and current) in that language —
@@ -191,15 +190,17 @@
 		return `${c.translated} of ${course.segmentCount} segments translated · ${c.lessonsComplete} of ${lessonTotal} lessons complete`;
 	}
 
-	async function parse(lesson: CourseStructureLesson) {
+	/** Splits one lesson; `resplit` (after the confirmation) re-splits one already split. */
+	async function split(lesson: CourseStructureLesson, resplit = false) {
+		resplitFor = null;
 		busy = true;
-		notice = { kind: 'working', title: `Parsing ${lesson.lessonName}…` };
+		notice = { kind: 'working', title: `Splitting ${lesson.lessonName}…` };
 		try {
-			const result = await parseLesson(lesson.id);
-			notice = { kind: 'success', title: `Parsed ${lesson.lessonName}`, lines: [`${result.segmentCount} segments`] };
+			const result = await splitLesson(lesson.id, { resplit });
+			notice = { kind: 'success', title: `Split ${lesson.lessonName}`, lines: [`${result.segmentCount} segments`] };
 			await invalidateAll();
 		} catch (err) {
-			notice = { kind: 'error', title: 'Parse failed', lines: [err instanceof Error ? err.message : String(err)] };
+			notice = { kind: 'error', title: 'Split failed', lines: [err instanceof Error ? err.message : String(err)] };
 		} finally {
 			busy = false;
 		}
@@ -322,12 +323,11 @@
 	<ResultNotice {notice} ondismiss={() => (notice = null)} />
 {/if}
 
-<CourseJobsPanel courseId={course.id} boxFolderId={course.boxFolderId} onfinished={() => invalidateAll()} />
+<CourseJobsPanel courseId={course.id} boxFolderId={course.boxFolderId} readiness={course.readiness} onfinished={() => invalidateAll()} />
 
 <!-- Quiz module (detachable): remove this line and src/lib/modules/quiz to take it out. -->
 <QuizTranslationPanel courseId={course.id} boxFolderId={course.boxFolderId} mondayBoardId={course.mondayBoardId} languages={course.translations.map((t) => t.language)} />
 
-<ParseLessonsPanel lessonIds={unparsed} nameOf={lessonNameOf} onfinished={() => invalidateAll()} />
 
 <div class="layout">
 	<div class="sections">
@@ -359,7 +359,7 @@
 						/></span
 					>
 					<span class="section-meta">
-						{section.lessons.length} lessons · {section.lessons.filter((l) => l.parsedAt).length} parsed
+						{section.lessons.length} lessons · {section.lessons.filter((l) => l.splitStatus === 'split').length} split
 					</span>
 				</summary>
 				{#if editing === `section:${section.id}` && st}
@@ -374,12 +374,13 @@
 				{/if}
 				{#each section.lessons as lesson (lesson.id)}
 					{@const number = `${section.sectionIndex}.${lesson.position ?? '?'}`}
-					{@const stage = lessonStage(lesson)}
+					{@const stage = lesson.splitStatus}
+					{@const hasSegments = stage === 'split' || stage === 'stale'}
 					{@const lt = tr(lesson.translations)}
 					<div class="lesson">
 						<span class="mono num">{number}</span>
 						<div class="lesson-main">
-							{#if stage === 'parsed'}
+							{#if hasSegments}
 								<a class="lesson-title" href={lessonHref(lesson.id)}
 									><LocalizedText english={lesson.lessonName} translation={lt?.lessonName} language={titleLang} /></a
 								>
@@ -415,20 +416,22 @@
 								/>
 							{/if}
 						</div>
-						<span class="stage {stage}">
-							{lessonStageLabel(stage, lesson.segmentCount)}{#if lesson.parseStale}<br /><span class="stale">Script changed since parse</span>{/if}
+						<span class="stage {STAGE_CLASS[stage]}">
+							{lessonStageLabel(stage, lesson.segmentCount)}{#if stage === 'stale'}<br /><span class="stale">{STALE_SPLIT_LABEL}</span>{/if}
 						</span>
 						<LanguageChips coverage={lesson.localization} segmentCount={lesson.segmentCount} />
 						<div class="lesson-action">
-							{#if stage === 'parsed'}
+							{#if stage === 'split'}
 								<button
 									type="button"
 									class="btn btn-sm"
 									disabled={busy}
 									onclick={() => (requestFor = { lesson, number })}>Translate</button
 								>
-							{:else if stage === 'unparsed'}
-								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => parse(lesson)}>Parse</button>
+							{:else if stage === 'stale'}
+								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => (resplitFor = lesson)}>Re-split…</button>
+							{:else if stage === 'not-split'}
+								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => split(lesson)}>Split</button>
 							{/if}
 						</div>
 					</div>
@@ -512,6 +515,15 @@
 	confirmLabel="Re-translate all"
 	onconfirm={() => confirmAll && translateScaffolding(confirmAll, 'all')}
 	onclose={() => (confirmAll = null)}
+/>
+
+<ConfirmDialog
+	open={resplitFor !== null}
+	title="Re-split {resplitFor?.lessonName}?"
+	message={`The script changed after this lesson was split. Re-splitting rebuilds its segments from the current script and deletes ${resplitFor?.resplitLoss ? describeLoss(resplitFor.resplitLoss) : 'its translations and audio'}, in every language — they have to be translated and voiced again (DeepL and ElevenLabs cost).`}
+	confirmLabel="Re-split and delete"
+	onconfirm={() => resplitFor && split(resplitFor, true)}
+	onclose={() => (resplitFor = null)}
 />
 
 <RequestDialog

@@ -2,7 +2,9 @@
 import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
 import { lessons, segmentTranslations, ttsClips } from "../../db/schema.js";
+import type { ILessonReadinessService } from "../../interfaces/ILessonReadinessService.js";
 import type { ITermSenseResolver } from "../../interfaces/ITermSenseResolver.js";
+import { assertLessonSplit } from "../readiness/lessonReadiness.js";
 import { checkLessonTerms, type CheckTermsResult } from "../terms/checkLessonTerms.js";
 import { loadLessonContext } from "./buildLessonContext.js";
 import { translateAndStoreSegment } from "./translateAndStoreSegment.js";
@@ -10,6 +12,8 @@ import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { translateLessonScaffoldingIfNeeded, type TranslateScaffoldingDeps } from "./translateScaffolding.js";
 
 export interface TranslateLessonDeps extends TranslateScaffoldingDeps {
+  /** Translation refuses lessons that aren't split (LessonsNotSplitError). */
+  lessonReadiness: ILessonReadinessService;
   /** When set, the lesson's ambiguous terms are checked (senses decided) before translating. */
   termSenseResolver?: ITermSenseResolver;
 }
@@ -51,7 +55,8 @@ export interface TranslateLessonResult {
  * translations. A whole-lesson call also translates the lesson's name and
  * description. Text only — never touches tts_clips (same decoupling as
  * retranslateSegment). Per-segment and non-transactional: one failure is
- * recorded and the rest continue.
+ * recorded and the rest continue. The lesson must be split from its current
+ * script (LessonsNotSplitError otherwise) — translation never splits.
  */
 export async function translateLessonSegments(
   deps: TranslateLessonDeps,
@@ -70,9 +75,11 @@ export async function translateLessonSegments(
     throw new TranslateLessonError(`No lesson with id "${lessonId}"`);
   }
 
+  await assertLessonSplit(deps.lessonReadiness, lessonId);
+
   const { segments, context } = await loadLessonContext(db, lessonId);
   if (segments.length === 0) {
-    throw new TranslateLessonError(`Lesson "${lessonId}" has no segments — parse it first`);
+    throw new TranslateLessonError(`Lesson "${lessonId}" has no segments to translate`);
   }
 
   const wanted = options.segmentIds ? new Set(options.segmentIds) : null;

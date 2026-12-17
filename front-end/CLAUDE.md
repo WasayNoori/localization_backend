@@ -15,10 +15,14 @@ The localization console, built from the "Localization Console" design:
   titles/descriptions under the English (Claude's flags in red;
   `&flagged=1` shows only flagged items); the "Course scaffolding" panel
   runs the scaffolding command per language (Translate missing /
-  Re-translate all). Workflow: glossary → scaffolding → review flags → scripts.
+  Re-translate all). The "Course requests" panel starts the split job
+  ("Split scripts": granularity, typo check, re-split stale with a loss
+  preview) and keeps Translate disabled until every lesson is split.
+  Workflow: glossary → scaffolding → review flags → split → scripts.
 - `/courses/[courseId]/lessons/[lessonId]?lang=fr` (`?lang=en` = English tab, audio only) — segments side by side
   with translations, status, audio playback, per-segment and multi-select
-  actions.
+  actions. Stale lessons show "Script changed after split" and offer
+  Re-split (with what it deletes); translate actions are disabled until split.
 - `/courses/import` — import from JSON: course structure (full course) or
   scripts only; Preview (`?dryRun=true`) → Confirm → "Parse N lessons".
 - `/tools/tts-test` — the original `POST /tts/test` test form.
@@ -71,6 +75,10 @@ truth; if something's missing there, flag it rather than assuming a shape.
 - **Request scope is explicit.** Translation/audio requests are made at
   **course, lesson, or segment** level; every request carries its scope.
   One request dialog serves all three — it never infers scope.
+- **Split before translate.** Splitting is its own step (course split job
+  or lesson Split). Translation never splits; it needs every lesson in scope
+  `split` (`splitStatus`) — disable translate actions otherwise and say why.
+  Re-splitting deletes translations and audio: preview the loss and confirm.
 - **Sync vs async follows the backend.** Lesson- and segment-level calls
   are synchronous: await the result, then refresh. Course-level calls
   return a `processing_jobs` id: show progress and poll `GET /jobs/:jobId`
@@ -93,7 +101,8 @@ Source of truth stays `docs/endpoints-guide.md` (repo root).
 | Course structure + per-lesson coverage | `GET /courses/:courseId` |
 | Lesson segments in one language | `GET /lessons/:lessonId/localizations/:lang` |
 | Play a clip | `GET /clips/:clipId/audio` (fetched with the session cookie, played from a blob URL) |
-| Parse / re-parse a lesson | `POST /lessons/:lessonId/parse` |
+| Split / re-split a lesson (`resplit: true` when already split) | `POST /lessons/:lessonId/parse` |
+| Split a course (job; `?dryRun=true` previews the loss) | `POST /courses/:courseId/parse` |
 | Import course structure (+ preview) | `POST /courses/import` (`?dryRun=true`) |
 | Upload scripts only (+ preview) | `PUT /courses/:courseId/scripts` (`?dryRun=true`) |
 | Scaffolding: course name, section titles, lesson names/descriptions (DeepL + Claude flags) | `POST /courses/:courseId/scaffolding/translations/:lang` (`mode: missing\|all`) |
@@ -107,17 +116,9 @@ Lesson-level request actions are composed in
 `src/lib/localization/lesson-request.ts` (translate all / generate missing
 audio / re-translate + regenerate all).
 
-**Interim exception (logged in the backend's `docs/decisions.md`):** until
-the course-level parse job exists, "Parse N lessons" calls the lesson parse
-endpoint one lesson at a time (`src/lib/localization/parse-lessons.ts`,
-`parse-lessons-panel.svelte`) — only for lessons with a script and no
-segments. Re-parsing a parsed lesson stays per lesson, with a confirm.
-Replace with the job + polling when `POST /courses/:courseId/parse` lands.
-
 **Not in the backend yet** — flag, don't fake with hardcoded data:
-course-level generate and parse (the job runner). The "Request course translation"
-button is disabled with a note until it exists; when it lands, poll
-`GET /jobs/:jobId`. Course status is set via `POST /courses/import` until
+nothing course-level at the moment (split, translate and audio jobs exist;
+all poll `GET /jobs/:jobId`). Course status is set via `POST /courses/import` until
 the BI app feeds it.
 
 ## UI conventions
@@ -125,8 +126,9 @@ the BI app feeds it.
   artifact) — course list, course page, lesson page, request dialog, job
   banner. Match its layout and vocabulary, not its prototype code.
 - Status labels (exact): course **Released / Draft**; segment **Audio ready
-  / Translated / QC failed / Not translated**; lesson **Parsed · n segments
-  / Script loaded · not parsed / No script**. English lesson tab: "No audio"
+  / Translated / QC failed / Not translated**; lesson **Split · n segments
+  / Script loaded · not split / No script**, plus the badge **Script changed
+  after split** for stale lessons (labels in `status-labels.ts`). English lesson tab: "No audio"
   in place of "Translated". Never color alone — always a
   text label, and colors that must differ also differ in lightness.
 - Selected target language lives in the URL (`?lang=fr`), not component

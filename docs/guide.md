@@ -60,3 +60,21 @@ project: each is its own small composition root (builds the secrets
 provider and db client itself, reusing `buildSecretsProvider` from
 `container.ts` and the same service functions the routes use), does its
 job, and exits with 0/1. Registered as npm scripts in `package.json`.
+
+## Backend tests — `pnpm test` (node:test + PGlite)
+Like an xUnit project with an in-memory database, but the database is real
+Postgres: `tests/helpers/test-db.ts` starts PGlite (Postgres compiled to
+WebAssembly, in-process — no server, no Docker) and applies every drizzle
+migration, so tests hit the real schema. Runner: Node's built-in `node:test`
+via `tsx` (no Jest/Vitest). External services (spaCy, Claude, DeepL) are
+plain fake objects implementing the interfaces (`tests/helpers/fixtures.ts`)
+— the payoff of interface-first deps. One fresh database per test file or
+`beforeEach`; each takes ~1 s to migrate.
+
+## Lesson readiness — `ILessonReadinessService`
+One question, asked everywhere: is this lesson split from its current script?
+`no-script` | `not-split` | `split` | `stale`. Like a domain service in C#
+injected wherever the rule applies (split job, translation gates, read
+endpoints) instead of each place re-deriving it from `parsed_at` /
+`script_updated_at`. Wired in `container.ts` as `app.lessonReadiness`.
+

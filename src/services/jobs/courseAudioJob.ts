@@ -10,6 +10,8 @@ import { BoxClipStore } from "../output/BoxClipStore.js";
 import { BoxLessonOutputStore } from "../output/BoxLessonOutputStore.js";
 import { writeCourseSegmentsFiles } from "../output/writeCourseSegmentsFiles.js";
 import { courseLessonOrder } from "../translation/translateCourseLessons.js";
+import { findActiveCourseJob } from "./courseJobQueue.js";
+import { SPLIT_JOB_TYPE } from "./courseSplitJob.js";
 import { JobConflictError, type ProcessingJob } from "./courseTranslationJob.js";
 
 export type CourseAudioJobDeps = Omit<GenerateLocalizationDeps, "clipStore" | "boxFolderId" | "courseFolder"> & {
@@ -83,6 +85,9 @@ export async function startCourseAudioJob(
     )
     .limit(1);
   if (active) throw new JobConflictError(active);
+  // A split deletes and recreates segments this job would voice.
+  const splitting = await findActiveCourseJob(db, courseId, [SPLIT_JOB_TYPE]);
+  if (splitting) throw new JobConflictError(splitting);
 
   const total = (await courseLessonOrder(db, courseId)).length;
   const [job] = await db

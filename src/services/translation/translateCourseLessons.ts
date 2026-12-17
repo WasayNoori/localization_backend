@@ -3,6 +3,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
 import { courseLessons, courseSections, courses, lessonSegments, segmentTranslations } from "../../db/schema.js";
 import { getTermGuidance, sameGuidance } from "../terms/termGuidance.js";
+import { assertCourseSplit } from "../readiness/lessonReadiness.js";
 import { getFormality } from "./getFormality.js";
 import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
 import { translateLessonSegments, type TranslateLessonDeps } from "./translateLessonSegments.js";
@@ -22,7 +23,7 @@ export interface CourseTranslationProgress {
   succeeded: string[];
   /** Lessons where at least one segment failed — the rest of the lesson is saved. */
   failed: { lessonId: string; error: string }[];
-  /** Lessons left alone: not parsed yet, or nothing missing (mode "missing"). */
+  /** Lessons left alone: no segments, or nothing missing (mode "missing"). */
   skipped: { lessonId: string; reason: string }[];
 }
 
@@ -49,7 +50,8 @@ export interface TranslateCourseOptions {
  * run one at a time in course order; a lesson's failure is recorded and the
  * run continues. Resumable: with mode "missing", lessons whose segments are
  * all translated are skipped, so re-running after an interruption picks up
- * where it stopped.
+ * where it stopped. Every lesson must be split from its current script —
+ * LessonsNotSplitError (with the list) before anything is translated.
  */
 export async function translateCourseLessons(
   deps: TranslateLessonDeps,
@@ -60,6 +62,7 @@ export async function translateCourseLessons(
   const { db } = deps;
   const mode = options.mode ?? "missing";
   await assertTranslatableCourse(db, courseId, targetLanguage);
+  await assertCourseSplit(deps.lessonReadiness, courseId);
 
   const ordered = await courseLessonOrder(db, courseId);
 
@@ -70,7 +73,7 @@ export async function translateCourseLessons(
 
     const { all, untranslated } = await segmentState(db, lessonId, targetLanguage);
     if (all.length === 0) {
-      progress.skipped.push({ lessonId, reason: "not parsed" });
+      progress.skipped.push({ lessonId, reason: "no segments" });
     } else if (mode === "missing" && untranslated.length === 0) {
       progress.skipped.push({ lessonId, reason: "already translated" });
     } else {

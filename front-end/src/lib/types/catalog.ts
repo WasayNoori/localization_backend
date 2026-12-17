@@ -46,6 +46,10 @@ export interface CourseStructureLesson {
 	/** How the script was split: "segment" (~85–250 characters) or "sentence"; null = not parsed. */
 	granularity: SplitType | null;
 	parseStale: boolean;
+	/** Translation needs "split"; "stale" = the script changed after the split. */
+	splitStatus: SplitStatus;
+	/** What re-splitting would delete; null unless split or stale. */
+	resplitLoss: ResplitLoss | null;
 	localization: LanguageCoverage[];
 	tags: string[];
 	/** Name/description per language; `stale` = English changed after translating. */
@@ -80,6 +84,8 @@ export interface CourseStructure {
 	segmentCount: number;
 	coverage: CourseLanguageCoverage[];
 	translations: { language: string; courseName: string; description: string | null; stale: boolean; review: ScaffoldingReview }[];
+	/** Lessons per split status — translation needs every lesson split. */
+	readiness: CourseReadiness;
 	sections: CourseStructureSection[];
 	unsectionedLessons: CourseStructureLesson[];
 }
@@ -222,3 +228,46 @@ export interface CourseCharacterCounts {
 
 /** How a lesson's script is split for translation and audio. */
 export type SplitType = 'segment' | 'sentence';
+
+/** Where a lesson stands before translation (backend ILessonReadinessService). */
+export type SplitStatus = 'no-script' | 'not-split' | 'split' | 'stale';
+
+/** What re-splitting a lesson deletes. */
+export interface ResplitLoss {
+	segments: number;
+	/** Segment translations per language, e.g. { fr: 42 }. */
+	translations: Record<string, number>;
+	/** Clips not superseded, all languages. */
+	activeClips: number;
+}
+
+export interface CourseReadiness {
+	total: number;
+	split: number;
+	notSplit: number;
+	stale: number;
+	noScript: number;
+}
+
+/** POST /courses/:courseId/parse body. */
+export interface CourseSplitOptions {
+	/** Omitted: new splits are segments, re-splits keep the lesson's own. */
+	granularity?: SplitType;
+	proofread: boolean;
+	resplitStale: boolean;
+}
+
+/** POST /courses/:courseId/parse?dryRun=true — what the split job would do. */
+export interface CourseSplitPlan {
+	dryRun: true;
+	lessons: {
+		lessonId: string;
+		status: SplitStatus;
+		action: 'split' | 'resplit' | 'skip';
+		reason: string | null;
+		granularity: SplitType | null;
+		proofread: boolean;
+		loss: ResplitLoss | null;
+	}[];
+	totals: { split: number; resplit: number; skipped: number; proofread: number; loss: ResplitLoss };
+}

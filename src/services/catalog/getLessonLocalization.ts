@@ -2,6 +2,7 @@
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { reviewOf, type ScaffoldingReview } from "./getCourseStructure.js";
 import type { Database } from "../../db/client.js";
+import type { ILessonReadinessService, LessonReadinessStatus, ResplitLoss } from "../../interfaces/ILessonReadinessService.js";
 import { lessons, lessonSegments, lessonTranslations, segmentTranslations, ttsClips } from "../../db/schema.js";
 import { lessonTitlesStale } from "../translation/translateScaffolding.js";
 import { madeBeforeTextEdit } from "../segments/editSegmentText.js";
@@ -39,6 +40,10 @@ export interface LessonLocalization {
     hasScript: boolean;
     parsedAt: Date | null;
     parseStale: boolean;
+    /** no-script | not-split | split | stale — see ILessonReadinessService. Translation needs "split". */
+    splitStatus: LessonReadinessStatus;
+    /** What re-splitting would delete; null unless split or stale. */
+    resplitLoss: ResplitLoss | null;
     /** "segment" or "sentence" — how the lesson was parsed; null = not parsed. */
     granularity: "segment" | "sentence" | null;
     tags: string[];
@@ -58,16 +63,18 @@ export interface LessonLocalization {
  * Read-only: one lesson's segments side by side with their translation and
  * current clip in one language, with a derived per-segment status. Null if
  * the lesson doesn't exist. `currentVoiceId` (the language's voice now; null
- * = none set) drives voiceChanged.
+ * = none set) drives voiceChanged; `readiness` gives the split status.
  */
 export async function getLessonLocalization(
   db: Database,
+  readiness: ILessonReadinessService,
   lessonId: string,
   language: string,
   currentVoiceId: string | null = null
 ): Promise<LessonLocalization | null> {
   const [lesson] = await db.select().from(lessons).where(eq(lessons.id, lessonId)).limit(1);
   if (!lesson) return null;
+  const [split] = await readiness.forLessons([lessonId]);
 
   const segments = await db
     .select()
@@ -109,6 +116,8 @@ export async function getLessonLocalization(
       hasScript: lesson.scriptText !== null || lesson.boxFileId !== null,
       parsedAt: lesson.parsedAt,
       parseStale: !!(lesson.parsedAt && lesson.scriptUpdatedAt && lesson.scriptUpdatedAt > lesson.parsedAt),
+      splitStatus: split.status,
+      resplitLoss: split.loss,
       granularity: segments[0]?.granularity ?? null,
       tags: lesson.tags,
       translation: titleRow

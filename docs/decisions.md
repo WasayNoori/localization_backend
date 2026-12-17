@@ -974,3 +974,42 @@ reset to the stored values; a failed language keeps its edits and shows the
 error on its card. Preview and Revert stay on each card. No batch endpoint:
 same actor and same action per row, and parallel PUTs keep per-language
 errors simple.
+
+## Splitting is its own step; translation requires it (2026-12-17)
+Supersedes the "translation job gets the scripts ready" behaviour
+(`prepareCourseScripts`, proofread/parseType on the translate request).
+Translation used to proofread and parse inside the job, and re-parse stale
+lessons that had "nothing to lose" — so starting a translation could
+silently re-cut segments, and a typo fix could make a lesson stale mid-run.
+Now:
+- **One readiness rule**, `ILessonReadinessService`: `no-script` |
+  `not-split` | `split` | `stale` (script_updated_at > parsed_at). A lesson
+  with segments but no parsed_at (imported) counts as split.
+- **Split job** (`POST /courses/:courseId/parse`, processing_jobs type
+  `parse`, scope course, no language): splits not-split lessons, re-splits
+  stale ones only with `resplitStale`, skips split and no-script lessons.
+  Proofreading moved here, same proofreader and idempotence
+  (`script_source_text`), but only for lessons the job is about to split —
+  so the old "never change a script that has translations" guard is no
+  longer needed (a re-split deletes that work anyway, by explicit choice).
+  `dryRun` previews per-lesson actions and the loss. Resumable (re-plans
+  from readiness).
+- **Translation requires the split**: course and lesson translation refuse
+  (400, with `{ lessonId, status, reason }` per lesson) unless every lesson
+  in scope is `split` — checked before term checks or scaffolding, and
+  again when a queued course job starts. `no-script` lessons block too:
+  a course isn't translated with lessons missing. Segment-level retranslate
+  and the lesson generate endpoint (which translates missing segments) are
+  unchanged.
+- **Concurrency**: split and translate jobs share one per-course queue
+  (`courseJobQueue.ts`). A split is refused (409) while a translate or
+  generate job is pending/running for the course, and the lesson split
+  endpoint while any of those runs for a course containing the lesson. One
+  deliberate addition on the generate side: starting a course audio job is
+  refused while a split job is active (it would voice segments being
+  deleted); the audio job itself is unchanged.
+- Re-splitting an already-split lesson at lesson level needs `resplit: true`
+  (previously any call re-parsed). Chose a flag over a separate endpoint:
+  same actor, same action, the flag is the consent.
+- The console's interim "parse lessons one at a time" panel is gone (the
+  job replaces it, as planned).

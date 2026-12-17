@@ -14,11 +14,14 @@ export function getLessonLocalization(lessonId: string, language: string): Promi
 }
 
 /**
- * Destructive when already parsed: rewrites segments, deleting their translations and audio.
- * `type` omitted = the split the lesson already has (segments for a new lesson).
+ * Splits the lesson's script into segments. A lesson already split (stale or not) needs `resplit: true`:
+ * re-splitting deletes its translations and audio. `type` omitted = the split it already has (segments if new).
  */
-export function parseLesson(lessonId: string, type?: SplitType): Promise<ParseLessonResult> {
-	return apiJson<ParseLessonResult>(`/lessons/${seg(lessonId)}/parse`, { method: 'POST', json: type ? { type } : {} });
+export function splitLesson(lessonId: string, options: { type?: SplitType; resplit?: boolean } = {}): Promise<ParseLessonResult> {
+	return apiJson<ParseLessonResult>(`/lessons/${seg(lessonId)}/parse`, {
+		method: 'POST',
+		json: { ...(options.type ? { type: options.type } : {}), ...(options.resplit ? { resplit: true } : {}) }
+	});
 }
 
 /** Re-translates every segment (or only `segmentIds`). Text only — audio untouched. */

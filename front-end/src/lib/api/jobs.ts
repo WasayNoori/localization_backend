@@ -1,4 +1,4 @@
-import type { SplitType } from '../types/catalog';
+import type { CourseSplitOptions, CourseSplitPlan } from '../types/catalog';
 // One API client module per backend resource — thin wrapper, typed
 // request/response, no logic beyond the HTTP call itself.
 import { apiJson, seg } from './api-client';
@@ -14,18 +14,27 @@ export function listCourseJobs(courseId: string): Promise<ProcessingJob[]> {
 }
 
 /**
- * Course translation into one language (async; poll getJob): typo check (optional) + parse,
- * names/descriptions, scripts. `missing` continues where a previous run stopped.
+ * Course translation into one language (async; poll getJob): names/descriptions, then scripts.
+ * `missing` continues where a previous run stopped. 400 (body `lessons`) when a lesson isn't split.
  */
-export function startCourseTranslation(
-	courseId: string,
-	language: string,
-	options: { proofread?: boolean; mode?: 'missing' | 'all'; parseType?: SplitType } = {}
-): Promise<JobStarted> {
+export function startCourseTranslation(courseId: string, language: string, options: { mode?: 'missing' | 'all' } = {}): Promise<JobStarted> {
 	return apiJson<JobStarted>(`/courses/${seg(courseId)}/translations/${seg(language)}`, {
 		method: 'POST',
-		json: { mode: options.mode ?? 'missing', proofread: !!options.proofread, ...(options.parseType ? { parseType: options.parseType } : {}) }
+		json: { mode: options.mode ?? 'missing' }
 	});
+}
+
+/** What a course split would do, and what re-splits delete. Changes nothing. */
+export function previewCourseSplit(courseId: string, options: CourseSplitOptions): Promise<CourseSplitPlan> {
+	return apiJson<CourseSplitPlan>(`/courses/${seg(courseId)}/parse?dryRun=true`, { method: 'POST', json: options });
+}
+
+/**
+ * Course split job (async; poll getJob): splits lessons not split yet (proofread first if asked);
+ * stale lessons only with resplitStale. 409 = a split, translate or generate job is active; body `{ jobId, job }`.
+ */
+export function startCourseSplit(courseId: string, options: CourseSplitOptions): Promise<JobStarted> {
+	return apiJson<JobStarted>(`/courses/${seg(courseId)}/parse`, { method: 'POST', json: options });
 }
 
 /** Text file a course audio job writes instead of clips: Segments.txt, or "<Language> Script.txt". */

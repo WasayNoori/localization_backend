@@ -15,7 +15,7 @@ import {
   CourseImportValidationError,
   type ImportCourseInput,
 } from "../services/catalog/importCourseStructure.js";
-import { getCourseStructure } from "../services/catalog/getCourseStructure.js";
+import { getCourseStructure, withReadiness } from "../services/catalog/getCourseStructure.js";
 import { listCourses } from "../services/catalog/listCourses.js";
 import { getCourseCharacterCounts, CharacterCountError } from "../services/catalog/getCourseCharacterCounts.js";
 import { defaultEmptyBody } from "./default-empty-body.js";
@@ -29,6 +29,9 @@ import { startCourseAudioJob, CourseAudioJobError } from "../services/jobs/cours
 import { auditCourseAudio, AuditError } from "../services/audit/auditCourseAudio.js";
 import { VoiceNotConfiguredError } from "../interfaces/IvoiceSettingsProvider.js";
 import { startCourseTranslationJob, JobConflictError } from "../services/jobs/courseTranslationJob.js";
+import { CourseSplitError, previewCourseSplit, startCourseSplitJob, type CourseSplitJobDeps } from "../services/jobs/courseSplitJob.js";
+import { LessonsNotSplitError } from "../services/readiness/lessonReadiness.js";
+import type { SegmentGranularity } from "../db/schema.js";
 import { TranslateCourseError, type CourseTranslationMode } from "../services/translation/translateCourseLessons.js";
 import { correctScaffolding, type ScaffoldingCorrections } from "../services/translation/correctScaffolding.js";
 import { updateCourseScripts, CourseScriptsError, type CourseScriptInput } from "../services/catalog/updateCourseScripts.js";
@@ -338,24 +341,85 @@ export async function coursesRoute(app: FastifyInstance) {
     }
   );
 
+  // Its own step, before translation: a different action from translating
+  // (destructive when re-splitting), and translation refuses unsplit lessons.
+  app.post(
+    "/courses/:courseId/parse",
+    {
+      preValidation: defaultEmptyBody,
+      schema: {
+        description:
+          "Course split job: cuts the course's scripts into lesson_segments (spaCy), lesson by lesson in course " +
+          "order. Not split → split; stale (script changed since the split) → re-split only with resplitStale: true " +
+          "(deletes those lessons' translations and audio in every language); already split → skipped (switch " +
+          "granularity per lesson: POST /lessons/:lessonId/parse with resplit); no script → skipped and listed. " +
+          "Body { granularity?: 'segment' | 'sentence' (omitted: new splits 'segment', re-splits keep theirs), " +
+          "proofread?: boolean (Claude typo check first — only lessons this job splits whose script was never " +
+          "proofread; mechanical fixes applied, the rest in progress.review), resplitStale?: boolean (default false) }. " +
+          "?dryRun=true: 200 with the plan — per lesson { lessonId, status, action: split | resplit | skip, reason, " +
+          "granularity, proofread, loss } and totals (loss = segments, translations per language, active clips a " +
+          "re-split deletes); changes nothing. Otherwise async — 202 { jobId } (type 'parse', no language); poll " +
+          "GET /jobs/:jobId (succeeded = split, skipped, failed, stats { proofread, fixesApplied, split, resplit }, " +
+          "review, notes). Runs on the same course queue as translate jobs. 409 (with the job) while a split, " +
+          "translate or generate job is pending or running for the course; 404 unknown course.",
+        security: [{ apiKey: [] }],
+        querystring: dryRunQuerystring,
+        params: { type: "object", required: ["courseId"], properties: { courseId: { type: "string" } } },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            granularity: { type: "string", enum: ["segment", "sentence"] },
+            proofread: { type: "boolean" },
+            resplitStale: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { courseId } = request.params as { courseId: string };
+      const { dryRun } = request.query as { dryRun?: boolean };
+      const body = (request.body ?? {}) as { granularity?: SegmentGranularity; proofread?: boolean; resplitStale?: boolean };
+      const options = { granularity: body.granularity, proofread: body.proofread === true, resplitStale: body.resplitStale === true };
+      const deps: CourseSplitJobDeps = {
+        db: app.db,
+        nlpService: app.nlpService,
+        fileStorageService: app.fileStorageService,
+        scriptProofreader: app.scriptProofreader,
+        lessonReadiness: app.lessonReadiness,
+      };
+      try {
+        if (dryRun) return reply.send({ dryRun: true, ...(await previewCourseSplit(deps, courseId, options)) });
+        const job = await startCourseSplitJob(deps, courseId, options);
+        return reply.code(202).send({ jobId: job.id, job });
+      } catch (err) {
+        if (err instanceof JobConflictError) {
+          return reply.code(409).send({ error: "Conflict", message: err.message, jobId: err.job.id, job: err.job });
+        }
+        if (err instanceof CourseSplitError) {
+          return reply.code(err.statusCode).send({ error: err.statusCode === 404 ? "NotFound" : "BadRequest", message: err.message });
+        }
+        throw err;
+      }
+    }
+  );
+
   app.post(
     "/courses/:courseId/translations/:targetLanguage",
     {
       preValidation: defaultEmptyBody,
       schema: {
         description:
-          "Course-level translation job for one language: (1) gets the scripts ready — with proofread: true, " +
-          "Claude typo-checks scripts not checked yet (mechanical fixes applied; the rest listed in " +
-          "progress.review; a lesson that already has translations or audio is never changed) — and parses " +
-          "lessons not parsed yet; (2) translates the scaffolding (course/section/lesson names, descriptions — " +
-          "missing or stale); (3) translates the scripts, lesson by lesson. Async — 202 { jobId }; poll " +
-          "GET /jobs/:jobId (progress: phase, total, succeeded, failed, skipped, stats, review, notes). Jobs of " +
-          "one course queue behind each other ('pending'). mode 'missing' (default) only fills what's missing, so " +
-          "re-running continues; 'all' re-translates every segment. parseType 'segment' | 'sentence': how lessons " +
-          "parsed by this job are split (a lesson already parsed the other way switches only if it has no " +
-          "translations or audio yet — otherwise it's listed in notes); omitted = each lesson keeps its own. " +
-          "Never generates audio. 409 (with the job) if " +
-          "this course + language already has an active job; 400 for 'en'; 404 unknown course.",
+          "Course-level translation job for one language. Every lesson must be split from its current script " +
+          "first (POST /courses/:courseId/parse) — translation never splits or proofreads; otherwise 400 before any " +
+          "work with lessons: [{ lessonId, status, reason }]. Then: (1) decides the senses of ambiguous terms " +
+          "(undecided only); (2) translates the scaffolding (course/section/lesson names, descriptions — missing or " +
+          "stale); (3) translates the scripts, lesson by lesson. Async — 202 { jobId }; poll GET /jobs/:jobId " +
+          "(progress: phase, total, succeeded, failed, skipped, stats, notes). Waits on the course queue behind " +
+          "split and other translate jobs ('pending'). mode 'missing' (default) only fills what's missing, so " +
+          "re-running continues; 'all' re-translates every segment. proofread and parseType are no longer accepted " +
+          "here (400) — they belong to the split job. Never generates audio. 409 (with the job) if this course + " +
+          "language already has an active job; 400 for 'en'; 404 unknown course.",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -378,8 +442,14 @@ export async function coursesRoute(app: FastifyInstance) {
       const { mode, proofread, parseType } = (request.body ?? {}) as {
         mode?: CourseTranslationMode;
         proofread?: boolean;
-        parseType?: "segment" | "sentence";
+        parseType?: string;
       };
+      if (proofread !== undefined || parseType !== undefined) {
+        return reply.code(400).send({
+          error: "BadRequest",
+          message: "proofread and parseType moved to the split job (POST /courses/:courseId/parse: proofread, granularity) — translation never splits",
+        });
+      }
       try {
         const job = await startCourseTranslationJob(
           {
@@ -387,15 +457,17 @@ export async function coursesRoute(app: FastifyInstance) {
             translationService: app.translationService,
             translationReviewer: app.translationReviewer,
             termSenseResolver: app.termSenseResolver,
-            nlpService: app.nlpService,
-            scriptProofreader: app.scriptProofreader,
+            lessonReadiness: app.lessonReadiness,
           },
           courseId,
           targetLanguage,
-          { mode: mode ?? "missing", proofread: !!proofread, parseType }
+          { mode: mode ?? "missing" }
         );
         return reply.code(202).send({ jobId: job.id, job });
       } catch (err) {
+        if (err instanceof LessonsNotSplitError) {
+          return reply.code(400).send({ error: "BadRequest", message: err.message, lessons: err.lessons });
+        }
         if (err instanceof JobConflictError) {
           return reply.code(409).send({ error: "Conflict", message: err.message, jobId: err.job.id, job: err.job });
         }
@@ -424,7 +496,8 @@ export async function coursesRoute(app: FastifyInstance) {
           "Lessons not fully translated are skipped (never calls DeepL). Async — 202 { jobId }; poll " +
           "GET /jobs/:jobId (progress: succeeded, failed, skipped, stats { segmentFiles, clips, characters }). " +
           "Re-running continues where it stopped. 400 no Box folder / no voice for the language, 404 unknown " +
-          "course, 409 (with the running job) if this course + language already has an active job.",
+          "course, 409 (with the running job) if this course + language already has an active job, or a split job " +
+          "(POST /courses/:courseId/parse) is active for the course.",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -592,7 +665,9 @@ export async function coursesRoute(app: FastifyInstance) {
       schema: {
         description:
           "Read-only course structure: ordered sections → ordered lessons, each with hasScript, parsedAt, " +
-          "segmentCount and parseStale (script changed since last parse). 404 if courseId doesn't exist.",
+          "segmentCount, parseStale (script changed since last parse), splitStatus (no-script | not-split | split | " +
+          "stale) and resplitLoss (what a re-split deletes). readiness: { total, split, notSplit, stale, noScript } — " +
+          "translation needs every lesson split. 404 if courseId doesn't exist.",
         security: [{ apiKey: [] }],
         params: {
           type: "object",
@@ -607,7 +682,7 @@ export async function coursesRoute(app: FastifyInstance) {
       if (!structure) {
         return reply.code(404).send({ error: "NotFound", message: `No course with id "${courseId}"` });
       }
-      return reply.send(structure);
+      return reply.send(withReadiness(structure, await app.lessonReadiness.forCourse(courseId)));
     }
   );
 
