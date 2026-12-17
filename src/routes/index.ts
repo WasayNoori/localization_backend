@@ -14,6 +14,7 @@ import { segmentsRoute } from "./segments.route.js";
 import { clipsRoute } from "./clips.route.js";
 import { termsRoute } from "./terms.route.js";
 import { courseOutlineRoute } from "./course-outline.route.js";
+import { dashboardRoute } from "./dashboard.route.js";
 
 export async function routes(app: FastifyInstance) {
   await app.register(healthRoute);
@@ -31,4 +32,5 @@ export async function routes(app: FastifyInstance) {
   await app.register(clipsRoute);
   await app.register(termsRoute);
   await app.register(courseOutlineRoute);
+  await app.register(dashboardRoute);
 }

@@ -253,6 +253,33 @@ run replaces them like any other stale row.
 
 ---
 
+## `GET /dashboard`
+
+Sync, read-only — `IDashboardService` (`src/services/dashboard/
+DbDashboardService.ts`). The console's Home page in one call, a fixed number
+of queries whatever the course count:
+- `inProgress[]` — pending/running jobs across every course, oldest first
+  (`id, courseId, courseName, type, targetLanguage, status, progress,
+  createdAt, updatedAt`). Poll each with `GET /jobs/:jobId`.
+- `recentlyCompleted[]` — last 10 completed jobs, newest first.
+- `attention[]` — `{ kind, courseId, courseName, language, count, detail,
+  jobId }`. `failed-job`: the newest job of a kind (course + type + language,
+  text-only audio jobs counted apart) failed — a later success clears it.
+  `audit-failed`: the newest audio job's audit didn't pass. `stale-lessons`:
+  scripts changed after the split. `flagged-names`: Claude-flagged
+  names/descriptions per language.
+- `courses[]` — `GET /courses` fields plus `boxFolderId`, `mondayBoardId`,
+  `scaffoldingTotal` (course name + sections + lessons), `readiness` counts
+  and `languages[]`: `{ language, translated, audioReady, lessonsComplete,
+  scaffolding: { translated, flagged } | null (English), audit: { ok,
+  problems, checkedAt } | null, latestJobs: { <type>: status } }`. Languages
+  with no work are absent.
+- `usage.deeplBilledCharactersThisMonth` — `billed_characters` summed over
+  segment translations stored since the 1st (UTC). Rows replaced later
+  don't count; Claude has no usage data. ElevenLabs: `GET /tts/usage`.
+
+---
+
 ## `GET /courses`
 
 Sync, read-only — `listCourses` (`src/services/catalog/listCourses.ts`).
@@ -260,7 +287,8 @@ Every course with `status` (`Released` | `Draft` | null), `sectionCount`,
 `lessonCount`, `segmentCount`, and `coverage[]` per language
 (`translated`, `audioReady` segment counts, `lessonsComplete`). Counts come
 from `getLocalizationCoverage` — three grouped queries, independent of
-course size. Languages with no work yet are absent; treat as zero.
+course size. Languages with no work yet are absent; treat as zero. Also
+`boxFolderId` and `mondayBoardId`.
 
 ---
 

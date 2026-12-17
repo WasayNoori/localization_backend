@@ -23,6 +23,12 @@ Also touch: src/routes/courses.route.ts (request schema), src/db/schema.ts
 Start in: src/services/catalog/getLessonLocalization.ts (per-segment status)
 Also touch: src/services/catalog/getLocalizationCoverage.ts (counts)
 
+## To change what the Home page shows (attention items, per-course state)
+Start in: src/services/dashboard/DbDashboardService.ts (data, GET /dashboard)
+Also touch: src/interfaces/IDashboardService.ts, front-end/src/routes/+page.svelte,
+front-end/src/lib/localization/pipeline.ts (step states, next step, language chips —
+shared with the course page)
+
 ## To change how scaffolding (titles/descriptions) is translated
 Start in: src/services/translation/translateScaffolding.ts
 Also touch: src/services/translation/translateTexts.ts (the single DeepL path)

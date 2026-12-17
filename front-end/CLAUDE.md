@@ -8,8 +8,13 @@ Vault keys stay server-side, behind ISecretsProvider, in the API project).
 
 ## Current state
 The localization console, built from the "Localization Console" design:
+- `/` — Home (`GET /dashboard`): "How it works" (the 7 steps), jobs in
+  progress across courses (polled), needs attention (failed jobs, failing
+  audits, stale lessons, flagged names — one link each), courses × languages
+  status chips + next step, recent jobs, ElevenLabs/DeepL usage, voices.
+  Step states, next step and chips: `src/lib/localization/pipeline.ts`.
 - `/courses` — course list (Released/Draft filter in `?status=`, search,
-  audio-ready % per language). `/` redirects here.
+  audio-ready % per language).
 - `/courses/[courseId]` — sections → lessons, stage, per-language chips,
   parse and lesson-level translation requests. `?lang=` shows translated
   titles/descriptions under the English (Claude's flags in red;
@@ -97,6 +102,8 @@ Source of truth stays `docs/endpoints-guide.md` (repo root).
 
 | UI action | Endpoint |
 |---|---|
+| Home: jobs across courses, attention items, per-course language state | `GET /dashboard` |
+| ElevenLabs quota this period | `GET /tts/usage` |
 | Course list (status, counts, coverage) | `GET /courses` |
 | Course structure + per-lesson coverage | `GET /courses/:courseId` |
 | Lesson segments in one language | `GET /lessons/:lessonId/localizations/:lang` |

@@ -1,6 +1,7 @@
-import { redirect } from '@sveltejs/kit';
+import { getDashboard } from '$lib/api/dashboard';
+import { loadOrError } from '$lib/api/load-error';
 
-// The course list is the home page.
-export function load() {
-	redirect(307, '/courses');
+// Home: jobs across courses, what needs attention, every course at a glance.
+export async function load() {
+	return { dashboard: await loadOrError(getDashboard()) };
 }

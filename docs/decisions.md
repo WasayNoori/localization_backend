@@ -1013,3 +1013,28 @@ Now:
   same actor, same action, the flag is the consent.
 - The console's interim "parse lessons one at a time" panel is gone (the
   job replaces it, as planned).
+
+## Console Home: one dashboard endpoint, pipeline state computed in the console (2026-12-17)
+- `/` is now a Home page (it redirected to `/courses`): jobs in progress
+  across courses, what needs attention, every course × language at a glance,
+  recent jobs, usage and voices. `/courses` stays the full list.
+- **One read endpoint, `GET /dashboard`** (`IDashboardService`), over
+  per-course calls: the page covers every course, and N course reads would be
+  N+1 by construction. Fixed query count: active jobs, recent jobs, newest
+  job per kind (`DISTINCT ON`), course list + coverage, readiness counts for
+  every course (`ILessonReadinessService.countsByCourse`, same rule as
+  `classifyLesson`), scaffolding rows, DeepL sum.
+- **Attention = newest job of its kind**, not every failure ever: a rerun
+  that succeeds clears it. Text-only audio jobs (Segments.txt/Script.txt) are
+  their own kind so they don't hide an audio job's failed audit.
+- **Step states and "next step" live in the console**
+  (`front-end/src/lib/localization/pipeline.ts`), from facts the backend
+  returns. They're wording and ordering, not rules the backend enforces
+  (those stay there: split before translate, job conflicts); one module
+  keeps Home and the course page saying the same thing.
+- A course's languages = English + targets with a voice in Settings (what the
+  course requests panel already defaulted to); no per-course language list
+  exists yet.
+- Usage: ElevenLabs from its API (`GET /tts/usage`); DeepL from our own
+  `billed_characters` (an approximation: replaced rows drop out); Claude has
+  no usage data, so it's omitted.

@@ -1,10 +1,10 @@
 // src/services/readiness/DbLessonReadinessService.ts
 import { and, count, eq, inArray, min, ne } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
-import { lessons, lessonSegments, segmentTranslations, ttsClips, type SegmentGranularity } from "../../db/schema.js";
-import type { ILessonReadinessService, LessonReadiness, ResplitLoss } from "../../interfaces/ILessonReadinessService.js";
+import { courseLessons, lessons, lessonSegments, segmentTranslations, ttsClips, type SegmentGranularity } from "../../db/schema.js";
+import type { CourseReadinessCounts, ILessonReadinessService, LessonReadiness, ResplitLoss } from "../../interfaces/ILessonReadinessService.js";
 import { courseLessonOrder } from "../translation/translateCourseLessons.js";
-import { classifyLesson } from "./lessonReadiness.js";
+import { classifyLesson, countReadiness } from "./lessonReadiness.js";
 
 /** Readiness from lessons + lesson_segments, with re-split loss counted from translations and clips. Four queries per call. */
 export class DbLessonReadinessService implements ILessonReadinessService {
@@ -12,6 +12,43 @@ export class DbLessonReadinessService implements ILessonReadinessService {
 
   async forCourse(courseId: string): Promise<LessonReadiness[]> {
     return this.forLessons(await courseLessonOrder(this.db, courseId));
+  }
+
+  /** Two queries for every course: memberships with lesson facts, and segment counts per lesson. */
+  async countsByCourse(): Promise<Map<string, CourseReadinessCounts>> {
+    const { db } = this;
+    const [members, segmentRows] = await Promise.all([
+      db
+        .select({
+          courseId: courseLessons.courseId,
+          lessonId: lessons.id,
+          scriptText: lessons.scriptText,
+          boxFileId: lessons.boxFileId,
+          parsedAt: lessons.parsedAt,
+          scriptUpdatedAt: lessons.scriptUpdatedAt,
+        })
+        .from(courseLessons)
+        .innerJoin(lessons, eq(courseLessons.lessonId, lessons.id)),
+      db
+        .select({ lessonId: lessonSegments.lessonId, n: count() })
+        .from(lessonSegments)
+        .where(inArray(lessonSegments.lessonId, db.select({ id: courseLessons.lessonId }).from(courseLessons)))
+        .groupBy(lessonSegments.lessonId),
+    ]);
+    const segmentsOf = new Map(segmentRows.map((s) => [s.lessonId, Number(s.n)]));
+    const byCourse = new Map<string, LessonReadiness[]>();
+    for (const m of members) {
+      const status = classifyLesson({
+        hasScript: m.scriptText !== null || m.boxFileId !== null,
+        parsedAt: m.parsedAt,
+        scriptUpdatedAt: m.scriptUpdatedAt,
+        segmentCount: segmentsOf.get(m.lessonId) ?? 0,
+      });
+      const list = byCourse.get(m.courseId) ?? [];
+      list.push({ lessonId: m.lessonId, status, granularity: null, loss: null });
+      byCourse.set(m.courseId, list);
+    }
+    return new Map([...byCourse].map(([courseId, list]) => [courseId, countReadiness(list)]));
   }
 
   async forLessons(lessonIds: string[]): Promise<LessonReadiness[]> {

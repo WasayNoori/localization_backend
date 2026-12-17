@@ -45,4 +45,6 @@ export interface ILessonReadinessService {
   forLessons(lessonIds: string[]): Promise<LessonReadiness[]>;
   /** Every lesson of the course, in course order. Empty for an unknown course. */
   forCourse(courseId: string): Promise<LessonReadiness[]>;
+  /** Counts per course for every course with lessons (dashboard). Courses without lessons are absent. */
+  countsByCourse(): Promise<Map<string, CourseReadinessCounts>>;
 }

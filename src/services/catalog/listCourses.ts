@@ -8,6 +8,8 @@ export interface CourseListItem {
   id: string;
   courseName: string;
   status: string | null;
+  boxFolderId: string | null;
+  mondayBoardId: string | null;
   sectionCount: number;
   lessonCount: number;
   segmentCount: number;
@@ -42,6 +44,8 @@ export async function listCourses(db: Database): Promise<CourseListItem[]> {
       id: c.id,
       courseName: c.courseName,
       status: c.status,
+      boxFolderId: c.boxFolderId,
+      mondayBoardId: c.mondayBoardId,
       sectionCount: sectionsByCourse.get(c.id) ?? 0,
       lessonCount: lessonIds.length,
       segmentCount: totals.segmentCount,

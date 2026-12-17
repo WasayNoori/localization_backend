@@ -16,7 +16,9 @@
 				? 'settings'
 				: page.url.pathname.startsWith('/terms')
 					? 'terms'
-					: 'courses'
+					: page.url.pathname === '/'
+						? 'home'
+						: 'courses'
 	);
 
 	async function signOut() {
@@ -37,7 +39,7 @@
 
 <header>
 	<div class="bar">
-		<a class="brand" href="/courses">
+		<a class="brand" href="/">
 			<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
 				<circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3a14 14 0 0 1 0 18"></path><path d="M12 3a14 14 0 0 0 0 18"></path>
 			</svg>
@@ -45,6 +47,7 @@
 		</a>
 		{#if data.user}
 		<nav aria-label="Main">
+			<a href="/" aria-current={section === 'home' ? 'page' : undefined}>Home</a>
 			<a href="/courses" aria-current={section === 'courses' ? 'page' : undefined}>Courses</a>
 			<a href="/terms" aria-current={section === 'terms' ? 'page' : undefined}>Terms</a>
 			<a href="/tools/tts-test" aria-current={section === 'tools' ? 'page' : undefined}>TTS test</a>
@@ -94,7 +97,8 @@
 	}
 	nav {
 		display: flex;
-		gap: 24px;
+		flex-wrap: wrap;
+		gap: 0 24px;
 	}
 	nav a {
 		color: #c9cfd6;

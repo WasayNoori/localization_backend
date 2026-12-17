@@ -159,3 +159,10 @@ a:hover {
 	font-size: 13px;
 	color: var(--color-text-muted);
 }
+
+/* Touch-sized target (44px) for links and buttons that stand alone in lists and tables. */
+.tap {
+	min-height: 44px;
+	display: inline-flex;
+	align-items: center;
+}
