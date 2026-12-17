@@ -1038,3 +1038,20 @@ Now:
 - Usage: ElevenLabs from its API (`GET /tts/usage`); DeepL from our own
   `billed_characters` (an approximation: replaced rows drop out); Claude has
   no usage data, so it's omitted.
+
+## Course page leads with the pipeline (2026-12-17)
+- The course page opens on a 7-step stepper, a single **Next step** card and
+  a languages grid; the existing panels (lessons, jobs, names &
+  descriptions, quiz, usage) moved below into collapsible sections,
+  unchanged inside, so nothing that worked was rewritten.
+- The card starts course translation/audio for several languages from one
+  button (one job per language, as before; the per-course queue runs them in
+  turn) instead of one button per language. Languages still missing work are
+  pre-ticked; running ones are disabled; audio needs a voice in Settings.
+- Data: `GET /courses/:id` + `GET /courses/:id/jobs` (newest job per type and
+  language, the last audio audit) + voice settings — no new endpoint. Audit
+  state comes from audio jobs' audits; on-demand audits aren't stored, so
+  they don't move the stepper.
+- Deliverables = outline (names/descriptions current) + quiz when the course
+  has a monday.com board. Lesson folders stay a CLI script
+  (`box:lesson-folders`), shown as such.

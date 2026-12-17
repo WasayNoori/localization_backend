@@ -15,7 +15,16 @@ The localization console, built from the "Localization Console" design:
   Step states, next step and chips: `src/lib/localization/pipeline.ts`.
 - `/courses` — course list (Released/Draft filter in `?status=`, search,
   audio-ready % per language).
-- `/courses/[courseId]` — sections → lessons, stage, per-language chips,
+- `/courses/[courseId]` — a pipeline first: the 7-step stepper (done /
+  current / needs attention / not started), a **Next step** card with the
+  one recommended action (Translate and Generate audio take language
+  checkboxes: missing work pre-ticked, running ones disabled, one button
+  "… · N languages"; jobs queue on the backend), and a languages grid
+  (translation, audio, voice, outline, quiz, audit). Everything else sits
+  below in collapsible sections, unchanged inside: Lessons, Jobs (the
+  course requests panel), Names & descriptions, Quiz, Usage & details.
+  Lessons section:
+  sections → lessons, stage, per-language chips,
   parse and lesson-level translation requests. `?lang=` shows translated
   titles/descriptions under the English (Claude's flags in red;
   `&flagged=1` shows only flagged items); the "Course scaffolding" panel

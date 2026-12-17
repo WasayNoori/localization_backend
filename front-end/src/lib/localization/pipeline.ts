@@ -3,8 +3,8 @@
 // scaffolding counts, newest job per kind) — shared by the Home page and the
 // course page so both say the same thing.
 import { SOURCE_LANGUAGE } from '../config/languages';
-import type { CourseReadiness } from '../types/catalog';
-import type { JobStatus } from '../types/jobs';
+import type { CourseReadiness, CourseStructure } from '../types/catalog';
+import type { JobStatus, ProcessingJob } from '../types/jobs';
 
 export const PIPELINE_STEPS = [
 	{ id: 'course', label: 'Course', blurb: 'Create it with its Box folder, then import the structure from monday.com or JSON' },
@@ -177,3 +177,67 @@ export function languageChip(f: CourseFacts, code: string): LanguageChip {
 	if (code === SOURCE_LANGUAGE.code && f.segmentCount > 0) return { label: 'Split', tone: 'progress' };
 	return { label: 'Not started', tone: 'todo' };
 }
+
+/** Newest status per job type and the newest audio audit, per language, from a course's jobs (newest first). */
+export function languageJobFacts(jobs: ProcessingJob[]): Map<string, Pick<LanguageFacts, 'latestJobs' | 'audit'>> {
+	const result = new Map<string, Pick<LanguageFacts, 'latestJobs' | 'audit'>>();
+	for (const j of jobs) {
+		if (!j.targetLanguage) continue;
+		// Segments.txt / Script.txt runs are their own kind; they don't stand for the audio.
+		if (j.type === 'generate' && (j.progress.options?.segmentsOnly === 'true' || j.progress.options?.scriptOnly === 'true')) continue;
+		const entry = result.get(j.targetLanguage) ?? { latestJobs: {}, audit: null };
+		result.set(j.targetLanguage, entry);
+		if (!(j.type in entry.latestJobs)) {
+			entry.latestJobs[j.type] = j.status;
+			if (j.type === 'generate' && j.progress.audit) entry.audit = { ok: j.progress.audit.ok, problems: j.progress.audit.problems.length };
+		}
+	}
+	return result;
+}
+
+/** Facts for one course from GET /courses/:id plus its jobs (GET /courses/:id/jobs). */
+export function factsFromCourse(course: CourseStructure, jobs: ProcessingJob[], production: string[]): CourseFacts {
+	const lessons = [...course.sections.flatMap((s) => s.lessons), ...course.unsectionedLessons];
+	const sectionedLessons = course.sections.flatMap((s) => s.lessons);
+	const jobFacts = languageJobFacts(jobs);
+	const codes = new Set([SOURCE_LANGUAGE.code, ...course.coverage.map((c) => c.language), ...jobFacts.keys(), ...production]);
+	const scaffolding = (code: string) => {
+		const rows: { language: string; stale: boolean; review: { status: string | null } }[] = [
+			...course.translations,
+			...course.sections.flatMap((s) => s.translations),
+			...sectionedLessons.flatMap((l) => l.translations)
+		].filter((t) => t.language === code);
+		return { translated: rows.filter((t) => !t.stale).length, flagged: rows.filter((t) => t.review.status === 'flagged').length };
+	};
+	return {
+		lessonCount: lessons.length,
+		segmentCount: course.segmentCount,
+		scaffoldingTotal: 1 + course.sections.length + sectionedLessons.length,
+		boxFolderId: course.boxFolderId,
+		mondayBoardId: course.mondayBoardId,
+		readiness: course.readiness,
+		production,
+		languages: [...codes].map((code) => {
+			const cov = course.coverage.find((c) => c.language === code);
+			const jf = jobFacts.get(code);
+			return {
+				language: code,
+				translated: code === SOURCE_LANGUAGE.code ? course.segmentCount : (cov?.translated ?? 0),
+				audioReady: cov?.audioReady ?? 0,
+				scaffolding: code === SOURCE_LANGUAGE.code ? null : scaffolding(code),
+				audit: jf?.audit ?? null,
+				latestJobs: jf?.latestJobs ?? {}
+			};
+		})
+	};
+}
+
+/** English + the targets with a voice in Settings; every language when none is set (or not loaded). */
+export function productionLanguages(all: readonly { code: string }[], voiceLanguages: string[] | null): string[] {
+	const codes = all.map((l) => l.code);
+	if (!voiceLanguages?.length) return codes;
+	return codes.filter((c) => c === SOURCE_LANGUAGE.code || voiceLanguages.includes(c));
+}
+
+/** Collapsible sections of the course page that the pipeline cards point to. */
+export type CourseSection = 'lessons' | 'requests' | 'names' | 'quiz' | 'usage';

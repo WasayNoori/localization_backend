@@ -27,9 +27,40 @@
 	import { STALE_SPLIT_LABEL, lessonStageLabel } from '$lib/localization/status-labels';
 	import type { CourseStructureLesson, CourseStructureSection } from '$lib/types/catalog';
 	import type { Notice } from '$lib/types/notice';
+	import { untrack } from 'svelte';
+	import { getTtsOptions } from '$lib/api/voice-settings';
+	import { AUDIO_LANGUAGES } from '$lib/config/languages';
+	import CourseLanguagesGrid from '$lib/components/course-languages-grid.svelte';
+	import NextStepCard from '$lib/components/next-step-card.svelte';
+	import PipelineStepper from '$lib/components/pipeline-stepper.svelte';
+	import { factsFromCourse, nextStep, productionLanguages, stepStates, type CourseSection } from '$lib/localization/pipeline';
 
 	let { data } = $props();
 	const course = $derived(data.course);
+
+	// Pipeline: where the course stands in the seven steps, and the one next action.
+	const production = $derived(productionLanguages(AUDIO_LANGUAGES, data.voices?.map((v) => v.targetLanguage) ?? null));
+	const facts = $derived(factsFromCourse(course, data.jobs, production));
+	const states = $derived(stepStates(facts));
+	const next = $derived(nextStep(facts));
+	let voiceNames = $state<Record<string, string>>({});
+	untrack(() =>
+		void getTtsOptions()
+			.then((o) => (voiceNames = Object.fromEntries(o.voices.map((v) => [v.voiceId, v.name]))))
+			.catch(() => {})
+	);
+	// The sections below the pipeline are collapsible; the cards can open one and scroll to it.
+	let opened = $state<Record<CourseSection, boolean>>({ lessons: true, requests: false, names: false, quiz: false, usage: false });
+	function openSection(section: CourseSection) {
+		opened[section] = true;
+		requestAnimationFrame(() => document.getElementById(`section-${section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+	}
+	/** Remounting the jobs panel makes it load and poll jobs started from the Next step card. */
+	let jobsKey = $state(0);
+	async function jobsStarted() {
+		jobsKey++;
+		await invalidateAll();
+	}
 	const lessonTotal = $derived(course.sections.reduce((n, s) => n + s.lessons.length, 0));
 
 	// Which language names/descriptions are shown in (?lang=); untranslated ones fall back to muted English.
@@ -292,172 +323,183 @@
 	</div>
 </div>
 
-<nav class="title-langs" aria-label="Show names and descriptions in">
-	<span>Show in</span>
-	<a href="?" aria-current={titleLang === 'en' ? 'page' : undefined} data-sveltekit-noscroll>EN</a>
-	{#each TARGET_LANGUAGES as lang (lang.code)}
-		<a href="?lang={lang.code}" aria-current={titleLang === lang.code ? 'page' : undefined} data-sveltekit-noscroll>{lang.label}</a>
-	{/each}
-	<button
-		type="button"
-		class="btn btn-sm export"
-		onclick={() => downloadScaffoldingExport(buildScaffoldingExport(course, titleLang))}
-		>Export JSON ({titleLang.toUpperCase()})</button
-	>
-	<button
-		type="button"
-		class="btn btn-sm"
-		disabled={exporting || !course.boxFolderId || !outlineReady}
-		title={!course.boxFolderId
-			? 'Set the course\'s Box folder first'
-			: !outlineReady
-				? `Not available until the ${titleLang.toUpperCase()} outline is fully translated: ${notReadyReason} — use Course scaffolding below`
-				: `Saves ${titleLang.toUpperCase()}/${course.id} Outline ${titleLang.toUpperCase()}.xlsx in the course's Box folder, replacing the previous one`}
-		onclick={exportExcelToBox}>{exporting ? 'Saving to Box…' : `Excel to Box (${titleLang.toUpperCase()})`}</button
-	>
-	<button type="button" class="link-btn" onclick={downloadExcel} title="Download the workbook instead">download</button>
-	{#if course.boxFolderId && !outlineReady}<span class="not-ready">Excel to Box: {notReadyReason}</span>{/if}
-</nav>
+<PipelineStepper {states} />
+
+<div class="pipeline">
+	<NextStepCard
+		courseId={course.id}
+		{facts}
+		{next}
+		jobs={data.jobs}
+		voices={data.voices}
+		{voiceNames}
+		onstarted={jobsStarted}
+		onopen={openSection}
+	/>
+	<CourseLanguagesGrid {facts} voices={data.voices} {voiceNames} onopen={openSection} />
+</div>
 
 {#if notice}
 	<ResultNotice {notice} ondismiss={() => (notice = null)} />
 {/if}
 
-<CourseJobsPanel courseId={course.id} boxFolderId={course.boxFolderId} readiness={course.readiness} onfinished={() => invalidateAll()} />
-
-<!-- Quiz module (detachable): remove this line and src/lib/modules/quiz to take it out. -->
-<QuizTranslationPanel courseId={course.id} boxFolderId={course.boxFolderId} mondayBoardId={course.mondayBoardId} languages={course.translations.map((t) => t.language)} />
-
-
-<div class="layout">
-	<div class="sections">
-		{#if filter}
-			<p class="filter-note">
-				{filter.label}
-				<a href="?lang={titleLang}" data-sveltekit-noscroll>Show everything</a>
-			</p>
-			{#if visibleSections.length === 0}
-				<p class="card empty-flagged">{filter.empty}</p>
-			{/if}
-		{/if}
-		{#each visibleSections as section, sectionIndex (section.id)}
-			{@const st = tr(section.translations)}
-			<details class="card section" open={!!filter || sectionIndex === 0 || editing === `section:${section.id}`}>
-				<summary>
-					<span class="mono idx">S{section.sectionIndex}</span>
-					<span class="section-title"
-						><LocalizedText english={section.title} translation={st?.title} language={titleLang} /><NameLengthFlag
-							text={titleLang === 'en' ? section.title : st?.title}
-						/><TranslationStatus
-							language={titleLang}
-							english={section.title}
-							translated={!!st}
-							stale={st?.stale}
-							review={st?.review}
-							missingLabel="Not translated yet"
-							onedit={() => (editing = `section:${section.id}`)}
-						/></span
-					>
-					<span class="section-meta">
-						{section.lessons.length} lessons · {section.lessons.filter((l) => l.splitStatus === 'split').length} split
-					</span>
-				</summary>
-				{#if editing === `section:${section.id}` && st}
-					<div class="section-edit">
-						<CorrectionForm
-							language={titleLang}
-							fields={[{ key: 'title', label: 'Section title', english: section.title, value: st.title, maxChars: TILE_NAME_MAX_CHARS }]}
-							onsave={(v) => saveCorrection({ sections: [{ sectionId: section.id, title: v.title }] })}
-							oncancel={() => (editing = null)}
-						/>
-					</div>
+<details class="block" id="section-lessons" bind:open={opened.lessons}>
+	<summary><h2>Lessons</h2><span class="block-meta">{course.sections.length} sections · {lessonTotal} lessons · {course.readiness.split} split</span></summary>
+	<div class="block-body">
+		<nav class="title-langs" aria-label="Show names and descriptions in">
+			<span>Show in</span>
+			<a href="?" aria-current={titleLang === 'en' ? 'page' : undefined} data-sveltekit-noscroll>EN</a>
+			{#each TARGET_LANGUAGES as lang (lang.code)}
+				<a href="?lang={lang.code}" aria-current={titleLang === lang.code ? 'page' : undefined} data-sveltekit-noscroll>{lang.label}</a>
+			{/each}
+			<button
+				type="button"
+				class="btn btn-sm export"
+				onclick={() => downloadScaffoldingExport(buildScaffoldingExport(course, titleLang))}
+				>Export JSON ({titleLang.toUpperCase()})</button
+			>
+			<button
+				type="button"
+				class="btn btn-sm"
+				disabled={exporting || !course.boxFolderId || !outlineReady}
+				title={!course.boxFolderId
+					? 'Set the course\'s Box folder first'
+					: !outlineReady
+						? `Not available until the ${titleLang.toUpperCase()} outline is fully translated: ${notReadyReason} — use Course scaffolding below`
+						: `Saves ${titleLang.toUpperCase()}/${course.id} Outline ${titleLang.toUpperCase()}.xlsx in the course's Box folder, replacing the previous one`}
+				onclick={exportExcelToBox}>{exporting ? 'Saving to Box…' : `Excel to Box (${titleLang.toUpperCase()})`}</button
+			>
+			<button type="button" class="link-btn" onclick={downloadExcel} title="Download the workbook instead">download</button>
+			{#if course.boxFolderId && !outlineReady}<span class="not-ready">Excel to Box: {notReadyReason}</span>{/if}
+		</nav>
+		<div class="sections">
+			{#if filter}
+				<p class="filter-note">
+					{filter.label}
+					<a href="?lang={titleLang}" data-sveltekit-noscroll>Show everything</a>
+				</p>
+				{#if visibleSections.length === 0}
+					<p class="card empty-flagged">{filter.empty}</p>
 				{/if}
-				{#each section.lessons as lesson (lesson.id)}
-					{@const number = `${section.sectionIndex}.${lesson.position ?? '?'}`}
-					{@const stage = lesson.splitStatus}
-					{@const hasSegments = stage === 'split' || stage === 'stale'}
-					{@const lt = tr(lesson.translations)}
-					<div class="lesson">
-						<span class="mono num">{number}</span>
-						<div class="lesson-main">
-							{#if hasSegments}
-								<a class="lesson-title" href={lessonHref(lesson.id)}
-									><LocalizedText english={lesson.lessonName} translation={lt?.lessonName} language={titleLang} /></a
-								>
-							{:else}
-								<span class="lesson-title"
-									><LocalizedText english={lesson.lessonName} translation={lt?.lessonName} language={titleLang} /></span
-								>
-							{/if}
-							<NameLengthFlag text={titleLang === 'en' ? lesson.lessonName : lt?.lessonName} />
-							{#if lesson.description}<div class="desc">
-									<LocalizedText english={lesson.description} translation={lt?.description} language={titleLang} />
-								</div>{/if}
-							<TranslationStatus
+			{/if}
+			{#each visibleSections as section, sectionIndex (section.id)}
+				{@const st = tr(section.translations)}
+				<details class="card section" open={!!filter || sectionIndex === 0 || editing === `section:${section.id}`}>
+					<summary>
+						<span class="mono idx">S{section.sectionIndex}</span>
+						<span class="section-title"
+							><LocalizedText english={section.title} translation={st?.title} language={titleLang} /><NameLengthFlag
+								text={titleLang === 'en' ? section.title : st?.title}
+							/><TranslationStatus
 								language={titleLang}
-								english={lesson.description ? `${lesson.lessonName} — ${lesson.description}` : lesson.lessonName}
-								translated={!!lt}
-								stale={lt?.stale}
-								review={lt?.review}
+								english={section.title}
+								translated={!!st}
+								stale={st?.stale}
+								review={st?.review}
 								missingLabel="Not translated yet"
-								onedit={() => (editing = `lesson:${lesson.id}`)}
-							/>
-							{#if editing === `lesson:${lesson.id}` && lt}
-								<CorrectionForm
-									language={titleLang}
-									fields={[
-										{ key: 'lessonName', label: 'Lesson name', english: lesson.lessonName, value: lt.lessonName, maxChars: TILE_NAME_MAX_CHARS },
-										...(lesson.description && lt.description !== null
-											? [{ key: 'description', label: 'Description', english: lesson.description, value: lt.description, multiline: true }]
-											: [])
-									]}
-									onsave={(v) => saveCorrection({ lessons: [{ lessonId: lesson.id, ...v }] })}
-									oncancel={() => (editing = null)}
-								/>
-							{/if}
-						</div>
-						<span class="stage {STAGE_CLASS[stage]}">
-							{lessonStageLabel(stage, lesson.segmentCount)}{#if stage === 'stale'}<br /><span class="stale">{STALE_SPLIT_LABEL}</span>{/if}
+								onedit={() => (editing = `section:${section.id}`)}
+							/></span
+						>
+						<span class="section-meta">
+							{section.lessons.length} lessons · {section.lessons.filter((l) => l.splitStatus === 'split').length} split
 						</span>
-						<LanguageChips coverage={lesson.localization} segmentCount={lesson.segmentCount} />
-						<div class="lesson-action">
-							{#if stage === 'split'}
-								<button
-									type="button"
-									class="btn btn-sm"
-									disabled={busy}
-									onclick={() => (requestFor = { lesson, number })}>Translate</button
-								>
-							{:else if stage === 'stale'}
-								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => (resplitFor = lesson)}>Re-split…</button>
-							{:else if stage === 'not-split'}
-								<button type="button" class="btn btn-sm" disabled={busy} onclick={() => split(lesson)}>Split</button>
-							{/if}
+					</summary>
+					{#if editing === `section:${section.id}` && st}
+						<div class="section-edit">
+							<CorrectionForm
+								language={titleLang}
+								fields={[{ key: 'title', label: 'Section title', english: section.title, value: st.title, maxChars: TILE_NAME_MAX_CHARS }]}
+								onsave={(v) => saveCorrection({ sections: [{ sectionId: section.id, title: v.title }] })}
+								oncancel={() => (editing = null)}
+							/>
 						</div>
-					</div>
-				{:else}
-					<p class="none">No lessons in this section.</p>
-				{/each}
-			</details>
-		{:else}
-			<div class="card none">This course has no sections yet.</div>
-		{/each}
-	</div>
-
-	<aside>
-		<div class="card panel">
-			<h2>Audio ready</h2>
-			<div class="coverage">
-				{#each TARGET_LANGUAGES as lang (lang.code)}
-					<CoverageBar
-						label="{lang.label} {lang.name}"
-						percent={audioPercent(course.coverage, lang.code, course.segmentCount)}
-						detail={coverageDetail(lang.code)}
-					/>
-				{/each}
-			</div>
+					{/if}
+					{#each section.lessons as lesson (lesson.id)}
+						{@const number = `${section.sectionIndex}.${lesson.position ?? '?'}`}
+						{@const stage = lesson.splitStatus}
+						{@const hasSegments = stage === 'split' || stage === 'stale'}
+						{@const lt = tr(lesson.translations)}
+						<div class="lesson">
+							<span class="mono num">{number}</span>
+							<div class="lesson-main">
+								{#if hasSegments}
+									<a class="lesson-title" href={lessonHref(lesson.id)}
+										><LocalizedText english={lesson.lessonName} translation={lt?.lessonName} language={titleLang} /></a
+									>
+								{:else}
+									<span class="lesson-title"
+										><LocalizedText english={lesson.lessonName} translation={lt?.lessonName} language={titleLang} /></span
+									>
+								{/if}
+								<NameLengthFlag text={titleLang === 'en' ? lesson.lessonName : lt?.lessonName} />
+								{#if lesson.description}<div class="desc">
+										<LocalizedText english={lesson.description} translation={lt?.description} language={titleLang} />
+									</div>{/if}
+								<TranslationStatus
+									language={titleLang}
+									english={lesson.description ? `${lesson.lessonName} — ${lesson.description}` : lesson.lessonName}
+									translated={!!lt}
+									stale={lt?.stale}
+									review={lt?.review}
+									missingLabel="Not translated yet"
+									onedit={() => (editing = `lesson:${lesson.id}`)}
+								/>
+								{#if editing === `lesson:${lesson.id}` && lt}
+									<CorrectionForm
+										language={titleLang}
+										fields={[
+											{ key: 'lessonName', label: 'Lesson name', english: lesson.lessonName, value: lt.lessonName, maxChars: TILE_NAME_MAX_CHARS },
+											...(lesson.description && lt.description !== null
+												? [{ key: 'description', label: 'Description', english: lesson.description, value: lt.description, multiline: true }]
+												: [])
+										]}
+										onsave={(v) => saveCorrection({ lessons: [{ lessonId: lesson.id, ...v }] })}
+										oncancel={() => (editing = null)}
+									/>
+								{/if}
+							</div>
+							<span class="stage {STAGE_CLASS[stage]}">
+								{lessonStageLabel(stage, lesson.segmentCount)}{#if stage === 'stale'}<br /><span class="stale">{STALE_SPLIT_LABEL}</span>{/if}
+							</span>
+							<LanguageChips coverage={lesson.localization} segmentCount={lesson.segmentCount} />
+							<div class="lesson-action">
+								{#if stage === 'split'}
+									<button
+										type="button"
+										class="btn btn-sm"
+										disabled={busy}
+										onclick={() => (requestFor = { lesson, number })}>Translate</button
+									>
+								{:else if stage === 'stale'}
+									<button type="button" class="btn btn-sm" disabled={busy} onclick={() => (resplitFor = lesson)}>Re-split…</button>
+								{:else if stage === 'not-split'}
+									<button type="button" class="btn btn-sm" disabled={busy} onclick={() => split(lesson)}>Split</button>
+								{/if}
+							</div>
+						</div>
+					{:else}
+						<p class="none">No lessons in this section.</p>
+					{/each}
+				</details>
+			{:else}
+				<div class="card none">This course has no sections yet.</div>
+			{/each}
 		</div>
-		<CourseCharactersPanel courseId={course.id} />
+	</div>
+</details>
+
+<details class="block" id="section-requests" bind:open={opened.requests}>
+	<summary><h2>Jobs: split, translate, audio</h2><span class="block-meta">every option, job history, audits</span></summary>
+	<div class="block-body">
+		{#key jobsKey}
+			<CourseJobsPanel courseId={course.id} boxFolderId={course.boxFolderId} readiness={course.readiness} onfinished={() => invalidateAll()} />
+		{/key}
+	</div>
+</details>
+
+<details class="block" id="section-names" bind:open={opened.names}>
+	<summary><h2>Names &amp; descriptions</h2><span class="block-meta">course, section and lesson titles per language</span></summary>
+	<div class="block-body narrow">
 		<div class="card panel">
 			<h2>Course scaffolding</h2>
 			<p class="panel-note">
@@ -497,6 +539,33 @@
 				{/each}
 			</ul>
 		</div>
+	</div>
+</details>
+
+<details class="block" id="section-quiz" bind:open={opened.quiz}>
+	<summary><h2>Quiz</h2><span class="block-meta">from the monday.com board</span></summary>
+	<div class="block-body">
+		<!-- Quiz module (detachable): remove this line and src/lib/modules/quiz to take it out. -->
+		<QuizTranslationPanel courseId={course.id} boxFolderId={course.boxFolderId} mondayBoardId={course.mondayBoardId} languages={course.translations.map((t) => t.language)} />
+	</div>
+</details>
+
+<details class="block" id="section-usage" bind:open={opened.usage}>
+	<summary><h2>Usage &amp; details</h2><span class="block-meta">characters, audio coverage, course details</span></summary>
+	<div class="block-body cols">
+		<CourseCharactersPanel courseId={course.id} />
+		<div class="card panel">
+			<h2>Audio ready</h2>
+			<div class="coverage">
+				{#each TARGET_LANGUAGES as lang (lang.code)}
+					<CoverageBar
+						label="{lang.label} {lang.name}"
+						percent={audioPercent(course.coverage, lang.code, course.segmentCount)}
+						detail={coverageDetail(lang.code)}
+					/>
+				{/each}
+			</div>
+		</div>
 		<div class="card panel">
 			<h2>Course details</h2>
 			<dl>
@@ -505,8 +574,8 @@
 				<dt>Updated</dt><dd>{dateFormat.format(new Date(course.updatedAt))}</dd>
 			</dl>
 		</div>
-	</aside>
-</div>
+	</div>
+</details>
 
 <ConfirmDialog
 	open={confirmAll !== null}
@@ -541,9 +610,10 @@
 <style>
 	.title-langs {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 4px;
-		margin: -8px 0 20px;
+		margin: 0 0 16px;
 		font-size: 13px;
 		color: var(--color-text-muted);
 	}
@@ -640,10 +710,44 @@
 		align-items: flex-end;
 		max-width: 280px;
 	}
-	.layout {
+	.pipeline {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 320px;
-		gap: 24px;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+		gap: 16px;
+		align-items: start;
+		margin-bottom: 20px;
+	}
+	.block {
+		margin-bottom: 12px;
+		border-top: 1px solid var(--color-border);
+	}
+	.block > summary {
+		padding: 12px 4px;
+		min-height: 44px;
+		flex-wrap: wrap;
+	}
+	.block > summary:hover {
+		background: transparent;
+	}
+	.block > summary h2 {
+		margin: 0;
+		font-size: 16px;
+		font-weight: 600;
+	}
+	.block-meta {
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+	.block-body {
+		padding: 4px 0 16px;
+	}
+	.block-body.narrow {
+		max-width: 520px;
+	}
+	.block-body.cols {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+		gap: 16px;
 		align-items: start;
 	}
 	.sections {
@@ -732,11 +836,6 @@
 		display: flex;
 		justify-content: flex-end;
 	}
-	aside {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
 	.panel {
 		padding: 20px;
 	}
@@ -769,7 +868,7 @@
 		margin: 0;
 	}
 	@media (max-width: 1100px) {
-		.layout {
+		.pipeline {
 			grid-template-columns: 1fr;
 		}
 		.lesson {

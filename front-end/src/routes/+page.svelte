@@ -8,9 +8,9 @@
 	import { getJob } from '$lib/api/jobs';
 	import { getTtsOptions, listVoiceSettings } from '$lib/api/voice-settings';
 	import StatusChip from '$lib/components/status-chip.svelte';
-	import { AUDIO_LANGUAGES, SOURCE_LANGUAGE, findAudioLanguage } from '$lib/config/languages';
+	import { AUDIO_LANGUAGES, findAudioLanguage } from '$lib/config/languages';
 	import { elapsed, jobDetail, jobDone, jobStepLabel } from '$lib/localization/job-labels';
-	import { PIPELINE_STEPS, languageChip, nextStep, type CourseFacts } from '$lib/localization/pipeline';
+	import { PIPELINE_STEPS, languageChip, nextStep, productionLanguages, type CourseFacts } from '$lib/localization/pipeline';
 	import type { AttentionItem, DashboardCourse, DashboardJob, TtsUsage } from '$lib/types/dashboard';
 	import type { LanguageVoiceSettings } from '$lib/types/voice-settings';
 
@@ -65,11 +65,7 @@
 	});
 
 	/** Languages a course is produced in: English + targets with a voice in Settings (all, until Settings load). */
-	const production = $derived(
-		voices === null || voices.length === 0
-			? AUDIO_LANGUAGES.map((l) => l.code)
-			: AUDIO_LANGUAGES.map((l) => l.code).filter((c) => c === SOURCE_LANGUAGE.code || voices!.some((v) => v.targetLanguage === c))
-	);
+	const production = $derived(productionLanguages(AUDIO_LANGUAGES, voices?.map((v) => v.targetLanguage) ?? null));
 	const factsOf = (c: DashboardCourse): CourseFacts => ({
 		lessonCount: c.lessonCount,
 		segmentCount: c.segmentCount,
