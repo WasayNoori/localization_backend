@@ -16,9 +16,11 @@
 				? 'settings'
 				: page.url.pathname.startsWith('/terms')
 					? 'terms'
-					: page.url.pathname === '/'
-						? 'home'
-						: 'courses'
+					: page.url.pathname.startsWith('/ask')
+						? 'ask'
+						: page.url.pathname === '/'
+							? 'home'
+							: 'courses'
 	);
 
 	async function signOut() {
@@ -53,6 +55,7 @@
 			<a href="/tools/tts-test" aria-current={section === 'tools' ? 'page' : undefined}>TTS test</a>
 			<a href="/settings" aria-current={section === 'settings' ? 'page' : undefined}>Settings</a>
 			{#if data.user.role === 'admin'}
+				<a href="/ask" aria-current={section === 'ask' ? 'page' : undefined}>Ask</a>
 				<a href="/settings/users" aria-current={section === 'users' ? 'page' : undefined}>Users</a>
 			{/if}
 		</nav>
