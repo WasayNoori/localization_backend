@@ -9,6 +9,7 @@ import {
   lessons,
   lessonTranslations,
   sectionTranslations,
+  type ReviewSuggestion,
 } from "../../db/schema.js";
 import type { ITranslationReviewer, ReviewItem, ReviewVerdict } from "../../interfaces/ITranslationReviewer.js";
 import { translateTexts, type TranslateTextsDeps } from "./translateTexts.js";
@@ -23,8 +24,9 @@ export interface TranslateScaffoldingDeps extends TranslateTextsDeps {
 /**
  * missing: only items never translated or whose English changed.
  * all: everything except hand corrections whose English is unchanged.
+ * flagged: no DeepL — Claude re-checks what's currently flagged (adds suggested fixes; may clear a flag).
  */
-export type ScaffoldingMode = "missing" | "all";
+export type ScaffoldingMode = "missing" | "all" | "flagged";
 
 export class TranslateScaffoldingError extends Error {
   constructor(
@@ -39,6 +41,9 @@ export interface ScaffoldingReviewSummary {
   /** Claude reviewed this run's translations. False when there was nothing to review or the reviewer failed. */
   ran: boolean;
   flagged: number;
+  /** Flagged items retried with DeepL using Claude's instruction, and how many of those passed Claude's re-check. */
+  retried: number;
+  retryFixed: number;
   /** Reviewer failure — translations are still saved, just unreviewed. */
   error: string | null;
 }
@@ -52,17 +57,27 @@ export interface TranslateCourseScaffoldingResult {
   /** Hand corrections left as they are (counted in `skipped` too). */
   keptCorrections: number;
   review: ScaffoldingReviewSummary;
+  /** mode "flagged" only: flagged items Claude re-checked (each name/description counts once). */
+  rechecked?: number;
 }
 
 type LessonRow = typeof lessons.$inferSelect;
 type CourseRow = typeof courses.$inferSelect;
-type ReviewFields = { reviewStatus: string | null; reviewNote: string | null; reviewedAt: Date | null };
+type ReviewFields = {
+  reviewStatus: string | null;
+  reviewNote: string | null;
+  reviewSuggestion: ReviewSuggestion | null;
+  reviewedAt: Date | null;
+};
+/** A verdict plus where its suggestion came from (set by the DeepL retry). */
+type Verdict = ReviewVerdict & { suggestionSource?: "deepl" | "claude" };
 
 /**
  * The scaffolding command for one course + language: DeepL translates (one
  * path, glossary + context — translateTexts), then Claude sanity-checks the
- * results and flags only clearly wrong items. DeepL's text is always what's
- * stored; a flag is advice for a human. Reviewer failure never loses the
+ * results and flags only clearly wrong items, each with a suggested fix.
+ * DeepL's text is always what's stored; a flag and its suggestion are advice
+ * for a human. Reviewer failure never loses the
  * translations. Sync on purpose — a few batched requests, not a fan-out.
  */
 export async function translateCourseScaffolding(
@@ -116,6 +131,9 @@ export async function translateCourseScaffolding(
       .filter((r) => !lessonTitlesStale(r, lessonList.find((l) => l.id === r.lessonId)!))
       .map((r) => [r.lessonId, r])
   );
+  if (mode === "flagged") {
+    return recheckFlagged(deps, { course, sections, lessonList, courseRow, currentSections, currentLessons }, targetLanguage);
+  }
   const redo = (row: { editedAt: Date | null } | undefined) => !row || (all && !row.editedAt);
   const doCourse = redo(courseRow);
   const doSections = sections.filter((s) => redo(currentSections.get(s.id)));
@@ -207,7 +225,7 @@ export async function translateLessonScaffoldingIfNeeded(
     .where(and(eq(lessonTranslations.lessonId, lesson.id), eq(lessonTranslations.targetLanguage, targetLanguage)))
     .limit(1);
   if (existing && !lessonTitlesStale(existing, lesson)) {
-    return { translated: false, review: { ran: false, flagged: 0, error: null } };
+    return { translated: false, review: { ran: false, flagged: 0, retried: 0, retryFixed: 0, error: null } };
   }
 
   const outline = [`Lesson: ${lesson.lessonName}`, ...(lesson.description ? [`Description: ${lesson.description}`] : [])].join("\n");
@@ -248,7 +266,7 @@ async function translateAndReview(
 ): Promise<{
   translations: Map<string, string>;
   glossaryId: string | undefined;
-  verdicts: Map<string, ReviewVerdict>;
+  verdicts: Map<string, Verdict>;
   review: ScaffoldingReviewSummary;
 }> {
   const { translatedTexts, glossaryId, lengthWarnings } = await translateTexts(deps, {
@@ -258,21 +276,19 @@ async function translateAndReview(
   });
   const translations = new Map(items.map((item, i) => [item.key, translatedTexts[i]]));
 
-  const verdicts = new Map<string, ReviewVerdict>();
-  const review: ScaffoldingReviewSummary = { ran: false, flagged: 0, error: null };
+  const verdicts = new Map<string, Verdict>();
+  const review: ScaffoldingReviewSummary = { ran: false, flagged: 0, retried: 0, retryFixed: 0, error: null };
   if (items.length > 0) {
+    const reviewed = items.map((item) => ({ ...item, translation: translations.get(item.key)! }));
     try {
-      const result = await deps.translationReviewer.review({
-        targetLanguage,
-        context: outline,
-        items: items.map((item) => ({ ...item, translation: translations.get(item.key)! })),
-      });
+      const result = await deps.translationReviewer.review({ targetLanguage, context: outline, items: reviewed });
       for (const v of result) verdicts.set(v.key, v);
       review.ran = true;
       review.flagged = result.filter((v) => v.flagged).length;
     } catch (err) {
       review.error = err instanceof Error ? err.message : String(err);
     }
+    if (review.ran) await retryFlagged(deps, reviewed, verdicts, targetLanguage, outline, deeplContext, review);
   }
   // Length check: still truncated after the retries → flagged, whatever the review said.
   items.forEach((item, i) => {
@@ -280,7 +296,14 @@ async function translateAndReview(
     if (!warning) return;
     const before = verdicts.get(item.key);
     if (!before?.flagged) review.flagged++;
-    verdicts.set(item.key, { key: item.key, flagged: true, reason: before?.flagged && before.reason ? `${warning}. ${before.reason}` : warning });
+    verdicts.set(item.key, {
+      key: item.key,
+      flagged: true,
+      reason: before?.flagged && before.reason ? `${warning}. ${before.reason}` : warning,
+      suggestion: before?.flagged ? before.suggestion : null,
+      suggestionSource: before?.flagged ? before.suggestionSource : undefined,
+      instruction: before?.flagged ? before.instruction : null,
+    });
   });
   return { translations, glossaryId, verdicts, review };
 }
@@ -309,20 +332,171 @@ function courseOutline(c: CourseRow, sections: { sectionIndex: number; title: st
 }
 
 /**
+ * Each flagged item that came with an instruction is sent to DeepL once more
+ * on its own — same glossary and context, plus the reviewer's instruction as
+ * custom_instructions (e.g. "data" → "données", where the glossary's
+ * Datum → Référence entry leaks into "data"). Claude re-checks the retries in
+ * one call; a retry it passes becomes the suggestion (source "deepl"),
+ * otherwise Claude's own suggestion stays. The stored text never changes
+ * here. A failure (DeepL or Claude) just leaves Claude's suggestions.
+ */
+async function retryFlagged(
+  deps: TranslateScaffoldingDeps,
+  items: ReviewItem[],
+  verdicts: Map<string, Verdict>,
+  targetLanguage: string,
+  outline: string,
+  deeplContext: string | undefined,
+  review: ScaffoldingReviewSummary
+): Promise<void> {
+  const toRetry = items.filter((i) => verdicts.get(i.key)?.flagged && verdicts.get(i.key)?.instruction);
+  if (!toRetry.length) return;
+  try {
+    const retried: ReviewItem[] = [];
+    for (const item of toRetry) {
+      const { translatedTexts } = await translateTexts(deps, {
+        texts: [item.source],
+        targetLanguage,
+        context: deeplContext,
+        customInstructions: [verdicts.get(item.key)!.instruction!],
+      });
+      // Same text back = the instruction didn't help; nothing to re-check.
+      if (translatedTexts[0] && translatedTexts[0] !== item.translation) retried.push({ ...item, translation: translatedTexts[0] });
+    }
+    review.retried = toRetry.length;
+    if (!retried.length) return;
+    const recheck = await deps.translationReviewer.review({ targetLanguage, context: outline, items: retried });
+    for (const r of retried) {
+      const v = recheck.find((x) => x.key === r.key);
+      if (v && !v.flagged) {
+        const original = verdicts.get(r.key)!;
+        verdicts.set(r.key, { ...original, suggestion: r.translation, suggestionSource: "deepl" });
+        review.retryFixed++;
+      }
+    }
+  } catch {
+    // Claude's own suggestions stand.
+  }
+}
+
+/**
  * Review state for a stored row from its items' verdicts: 'flagged' if any
  * item was flagged (reasons joined), 'ok' if all were reviewed and passed,
  * null if any item went unreviewed.
  */
-function reviewFields(keys: string[], verdicts: Map<string, ReviewVerdict>, now: Date): ReviewFields {
+function reviewFields(keys: string[], verdicts: Map<string, Verdict>, now: Date): ReviewFields {
   const found = keys.map((k) => verdicts.get(k));
-  const flagged = found.filter((v): v is ReviewVerdict => !!v?.flagged);
+  const flagged = found.filter((v): v is Verdict => !!v?.flagged);
   if (flagged.length) {
     const label = (key: string) => (key.includes("Description:") ? "Description" : "Name");
     const note = flagged.map((v) => (keys.length > 1 ? `${label(v.key)}: ${v.reason}` : v.reason)).join(" ");
-    return { reviewStatus: "flagged", reviewNote: note, reviewedAt: now };
+    const suggestion: ReviewSuggestion = Object.fromEntries(
+      flagged.filter((v) => v.suggestion).map((v) => [FIELD_OF[v.key.split(":")[0]], { text: v.suggestion!, source: v.suggestionSource ?? "claude" }])
+    );
+    return { reviewStatus: "flagged", reviewNote: note, reviewSuggestion: Object.keys(suggestion).length ? suggestion : null, reviewedAt: now };
   }
-  if (found.every((v) => v)) return { reviewStatus: "ok", reviewNote: null, reviewedAt: now };
-  return { reviewStatus: null, reviewNote: null, reviewedAt: null };
+  if (found.every((v) => v)) return { reviewStatus: "ok", reviewNote: null, reviewSuggestion: null, reviewedAt: now };
+  return { reviewStatus: null, reviewNote: null, reviewSuggestion: null, reviewedAt: null };
+}
+
+/** Review item key prefix → the stored field its suggestion replaces. */
+const FIELD_OF: Record<string, string> = {
+  course: "courseName",
+  courseDescription: "description",
+  section: "title",
+  lessonName: "lessonName",
+  lessonDescription: "description",
+};
+
+/**
+ * mode "flagged": Claude re-checks the stored translations that are flagged
+ * now (nothing re-translated) — gives older flags a suggested fix (a DeepL
+ * retry with Claude's instruction when it passes, else Claude's wording), and
+ * clears a flag Claude no longer stands by.
+ */
+async function recheckFlagged(
+  deps: TranslateScaffoldingDeps,
+  ctx: {
+    course: CourseRow;
+    sections: (typeof courseSections.$inferSelect)[];
+    lessonList: LessonRow[];
+    courseRow: (typeof courseTranslations.$inferSelect) | undefined;
+    currentSections: Map<string, typeof sectionTranslations.$inferSelect>;
+    currentLessons: Map<string, typeof lessonTranslations.$inferSelect>;
+  },
+  targetLanguage: string
+): Promise<TranslateCourseScaffoldingResult> {
+  const { course, sections, lessonList, courseRow } = ctx;
+  const isFlagged = (r: { reviewStatus: string | null; editedAt: Date | null } | undefined) => r?.reviewStatus === "flagged" && !r.editedAt;
+  const items: ReviewItem[] = [];
+  if (courseRow && isFlagged(courseRow)) {
+    items.push({ key: `course:${course.id}`, kind: "course", source: course.courseName, translation: courseRow.courseName });
+    if (course.description && courseRow.description)
+      items.push({ key: `courseDescription:${course.id}`, kind: "courseDescription", source: course.description, translation: courseRow.description });
+  }
+  const sectionRows = sections.filter((s) => isFlagged(ctx.currentSections.get(s.id)));
+  for (const s of sectionRows) items.push({ key: `section:${s.id}`, kind: "section", source: s.title, translation: ctx.currentSections.get(s.id)!.title });
+  const lessonRows = lessonList.filter((l) => isFlagged(ctx.currentLessons.get(l.id)));
+  for (const l of lessonRows) {
+    const row = ctx.currentLessons.get(l.id)!;
+    items.push({ key: `lessonName:${l.id}`, kind: "lessonName", source: l.lessonName, translation: row.lessonName });
+    if (l.description && row.description)
+      items.push({ key: `lessonDescription:${l.id}`, kind: "lessonDescription", source: l.description, translation: row.description });
+  }
+
+  const review: ScaffoldingReviewSummary = { ran: false, flagged: 0, retried: 0, retryFixed: 0, error: null };
+  const result: TranslateCourseScaffoldingResult = {
+    courseId: course.id,
+    targetLanguage,
+    mode: "flagged",
+    translated: { course: 0, sections: 0, lessons: 0 },
+    skipped: { course: 1, sections: sections.length, lessons: lessonList.length },
+    keptCorrections: 0,
+    review,
+    rechecked: items.length,
+  };
+  if (!items.length) return result;
+
+  const verdicts = new Map<string, Verdict>();
+  const outline = courseOutline(course, sections, lessonList);
+  try {
+    for (const v of await deps.translationReviewer.review({ targetLanguage, context: outline, items })) verdicts.set(v.key, v);
+    review.ran = true;
+    review.flagged = [...verdicts.values()].filter((v) => v.flagged).length;
+  } catch (err) {
+    review.error = err instanceof Error ? err.message : String(err);
+    return result;
+  }
+  await retryFlagged(deps, items, verdicts, targetLanguage, outline, outline, review);
+  const now = new Date();
+  // Only rows whose every item got a verdict change; the rest keep their flag as it was.
+  const keysOf = (all: ReviewItem[], prefixId: string) => all.filter((i) => i.key.endsWith(`:${prefixId}`)).map((i) => i.key);
+  const complete = (keys: string[]) => keys.length > 0 && keys.every((k) => verdicts.has(k));
+  await deps.db.transaction(async (tx) => {
+    const courseKeys = keysOf(items, course.id).filter((k) => k.startsWith("course"));
+    if (complete(courseKeys))
+      await tx
+        .update(courseTranslations)
+        .set({ ...reviewFields(courseKeys, verdicts, now), updatedAt: now })
+        .where(and(eq(courseTranslations.courseId, course.id), eq(courseTranslations.targetLanguage, targetLanguage)));
+    for (const s of sectionRows) {
+      const keys = [`section:${s.id}`];
+      if (complete(keys))
+        await tx
+          .update(sectionTranslations)
+          .set({ ...reviewFields(keys, verdicts, now), updatedAt: now })
+          .where(and(eq(sectionTranslations.sectionId, s.id), eq(sectionTranslations.targetLanguage, targetLanguage)));
+    }
+    for (const l of lessonRows) {
+      const keys = items.filter((i) => i.key === `lessonName:${l.id}` || i.key === `lessonDescription:${l.id}`).map((i) => i.key);
+      if (complete(keys))
+        await tx
+          .update(lessonTranslations)
+          .set({ ...reviewFields(keys, verdicts, now), updatedAt: now })
+          .where(and(eq(lessonTranslations.lessonId, l.id), eq(lessonTranslations.targetLanguage, targetLanguage)));
+    }
+  });
+  return result;
 }
 
 async function upsertLessonTranslation(
@@ -330,7 +504,7 @@ async function upsertLessonTranslation(
   lesson: LessonRow,
   targetLanguage: string,
   translations: Map<string, string>,
-  verdicts: Map<string, ReviewVerdict>,
+  verdicts: Map<string, Verdict>,
   glossaryId: string | undefined,
   now: Date
 ) {

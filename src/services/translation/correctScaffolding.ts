@@ -106,7 +106,7 @@ export async function correctScaffolding(
     : [];
 
   const now = new Date();
-  const corrected = { reviewStatus: null, reviewNote: null, reviewedAt: null, deeplGlossaryId: null, editedAt: now, updatedAt: now };
+  const corrected = { reviewStatus: null, reviewNote: null, reviewSuggestion: null, reviewedAt: null, deeplGlossaryId: null, editedAt: now, updatedAt: now };
 
   // Resolve every lesson row before writing anything.
   const lessonValues = lessonInput.map((input) => {

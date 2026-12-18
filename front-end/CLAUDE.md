@@ -9,12 +9,13 @@ Vault keys stay server-side, behind ISecretsProvider, in the API project).
 ## Current state
 The localization console, built from the "Localization Console" design:
 - `/` — Home (`GET /dashboard`): "How it works" (the 7 steps), jobs in
-  progress across courses (polled), needs attention (failed jobs, failing
-  audits, stale lessons, flagged names — one link each), courses × languages
-  status chips + next step, recent jobs, ElevenLabs/DeepL usage, voices.
-  Step states, next step and chips: `src/lib/localization/pipeline.ts`.
+  progress across courses (polled), needs attention — one row per course
+  with short labels ("Job failed · FR", "Flagged translation · ES"), its
+  items and links under "Details" (failed jobs, audit problems, stale
+  lessons, flagged names), recent jobs, ElevenLabs/DeepL usage, voices.
+  No course table (that's `/courses`).
 - `/courses` — course list (Released/Draft filter in `?status=`, search,
-  audio-ready % per language).
+  audio per language incl. EN: done = bare code `FR`, partial = % bar, 0% hidden).
 - **New course** — a dialog from Home and the course list
   (`new-course-dialog.svelte`; `/courses/new` shows the same
   `new-course-flow.svelte` as a page). Step 1 Details (Box folder required,
@@ -24,18 +25,24 @@ The localization console, built from the "Localization Console" design:
   confirm → course page; or Later. Import is never offered before the course
   exists.
 - `/courses/[courseId]` — a pipeline first: the 7-step stepper (done /
-  current / needs attention / not started), a **Next step** card with the
+  current / needs attention with the reason, e.g. "Flagged names · FR, ES" /
+  not started; each tile goes to where that step is done or fixed —
+  flagged names open `?lang=…&flagged=1`), a **Next step** card with the
   one recommended action (Translate and Generate audio take language
   checkboxes: missing work pre-ticked, running ones disabled, one button
   "… · N languages"; jobs queue on the backend), and a languages grid
-  (translation, audio, voice, outline, quiz, audit). Everything else sits
+  (translation and audio as % bars with segment counts, voice, outline ("N flagged" opens the flagged view), quiz, audit). Everything else sits
   below in collapsible sections, unchanged inside: Lessons, Jobs (the
   course requests panel), Names & descriptions, Quiz, Usage & details.
   Lessons section:
   sections → lessons, stage, per-language chips,
   parse and lesson-level translation requests. `?lang=` shows translated
-  titles/descriptions under the English (Claude's flags in red;
-  `&flagged=1` shows only flagged items); the "Course scaffolding" panel
+  titles/descriptions under the English (Claude's flags in red, with a
+  suggested fix — a DeepL retry with Claude's instruction when Claude
+  passes it, else Claude's wording, labelled — and "Use suggestion…" → the
+  correction form prefilled;
+  "Re-check flags" in Course scaffolding adds suggestions to older flags;
+  `&flagged=1` shows only flagged items, with "Get suggested fixes" when older flags have none; sections holding a flag open by default); the "Course scaffolding" panel
   runs the scaffolding command per language (Translate missing /
   Re-translate all). The "Course requests" panel starts the split job
   ("Split scripts": granularity, typo check, re-split stale with a loss
@@ -48,6 +55,9 @@ The localization console, built from the "Localization Console" design:
 - `/courses/import` — import from JSON: course structure (full course) or
   scripts only; Preview (`?dryRun=true`) → Confirm → "Parse N lessons".
 - `/tools/tts-test` — the original `POST /tts/test` test form.
+- `/ask` — **admin only** (tab hidden, `+page.ts` redirects others home): UI
+  shell for the planned read-only assistant; not wired to a backend yet —
+  its endpoint must enforce the admin role too.
 Client-rendered (`ssr = false` in `src/routes/+layout.ts`): data loads in
 the browser through the API base URL. Auth is still the dummy dev key (see
 below). Build the real thing incrementally: no throwaway component/route
@@ -94,6 +104,10 @@ As more endpoints get wired up, treat endpoints-guide.md as the source of
 truth; if something's missing there, flag it rather than assuming a shape.
 
 ## Product rules (settled in the backend — follow them in the UI)
+- **Released courses are read-only.** The backend answers 409
+  (`CourseReleased`) to any change. Course and lesson pages show
+  `released-banner.svelte` ("Switch to Draft") and wrap their actions in a
+  `<fieldset disabled>`. New action areas go inside that fieldset.
 - **Request scope is explicit.** Translation/audio requests are made at
   **course, lesson, or segment** level; every request carries its scope.
   One request dialog serves all three — it never infers scope.
@@ -129,7 +143,7 @@ Source of truth stays `docs/endpoints-guide.md` (repo root).
 | Split a course (job; `?dryRun=true` previews the loss) | `POST /courses/:courseId/parse` |
 | Import course structure (+ preview) | `POST /courses/import` (`?dryRun=true`) |
 | Upload scripts only (+ preview) | `PUT /courses/:courseId/scripts` (`?dryRun=true`) |
-| Scaffolding: course name, section titles, lesson names/descriptions (DeepL + Claude flags) | `POST /courses/:courseId/scaffolding/translations/:lang` (`mode: missing\|all`) |
+| Scaffolding: course name, section titles, lesson names/descriptions (DeepL + Claude flags) | `POST /courses/:courseId/scaffolding/translations/:lang` (`mode: missing\|all\|flagged`) |
 | Translate lesson / selected segments | `POST /lessons/:lessonId/translations/:lang` (`segmentIds?`) |
 | Audio for a lesson (fills missing; `force` = all) | `POST /lessons/:lessonId/localizations/:lang/generate` |
 | Regenerate one segment's audio | same, with `segmentId` + `force` |

@@ -23,12 +23,19 @@ export interface ReviewVerdict {
   flagged: boolean;
   /** One sentence, only when flagged. */
   reason: string | null;
+  /** Only when flagged: the translation with the smallest change that fixes the error. Advice — never stored as the text. */
+  suggestion: string | null;
+  /**
+   * Only when flagged: a short word-choice instruction for the translator (DeepL custom_instructions),
+   * e.g. 'Translate "data" as "données" (information), never as a reference.' Used to retry the item.
+   */
+  instruction: string | null;
 }
 
 /**
  * Second opinion on machine translations. Biased toward the translation:
- * flags clearly wrong items only and never proposes alternatives — DeepL's
- * text is always what's stored.
+ * flags clearly wrong items only, and for those suggests a minimal fix.
+ * DeepL's text is always what's stored; a person applies a suggestion.
  */
 export interface ITranslationReviewer {
   review(request: ReviewRequest): Promise<ReviewVerdict[]>;

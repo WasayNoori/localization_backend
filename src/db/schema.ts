@@ -17,14 +17,22 @@ import { sql } from "drizzle-orm";
 // id is our own stable internal string id — never rekeyed. lcmsCourseId is
 // a separate nullable mapping column, populated once LCMS ships; internal
 // id and everything that references it (course_lessons) never changes.
+/**
+ * Suggested fix for flagged scaffolding fields, keyed by field (courseName,
+ * description, title, lessonName). source "deepl" = DeepL retried with the
+ * reviewer's instruction and Claude passed it; "claude" = Claude's wording.
+ */
+export type ReviewSuggestion = Record<string, { text: string; source: "deepl" | "claude" }>;
+
 export const courses = pgTable("courses", {
   id: text("id").primaryKey(),
   courseName: text("course_name").notNull(),
   // Learner-facing course description; part of the scaffolding. Null = none.
   description: text("description"),
-  // 'Released' | 'Draft'. Nullable: owned by the BI app / LCMS, set via
-  // POST /courses/import until a catalog sync exists.
-  status: text("status"),
+  // 'Draft' | 'Released' — never null; new courses start as Draft. Released
+  // = read-only (src/plugins/course-lock.ts). Owned by the BI app / LCMS
+  // eventually; set via import or course details until a catalog sync exists.
+  status: text("status").$type<"Draft" | "Released">().notNull().default("Draft"),
   lcmsCourseId: text("lcms_course_id").unique(),
   // Top-level Box folder for this course's outputs. The pipeline creates
   // <LANG>/<lessonId>/<Language> Clips/ under it. Null = not set (audio
@@ -131,10 +139,14 @@ export const courseTranslations = pgTable(
     sourceCourseName: text("source_course_name").notNull(),
     sourceDescription: text("source_description"),
     deeplGlossaryId: text("deepl_glossary_id"),
-    // Claude sanity check of DeepL's output (flag-only, never a rewrite):
+    // Claude sanity check of DeepL's output (flags + suggested fix, never a rewrite):
     // 'ok' | 'flagged'; null = not reviewed (reviewer failed or unavailable).
     reviewStatus: text("review_status"),
     reviewNote: text("review_note"),
+    // Suggested fix per flagged field (e.g. { lessonName: { text, source } }) —
+    // a DeepL retry that passed Claude's re-check, else Claude's own wording.
+    // Advice only, applied by a person as a correction. Null unless flagged.
+    reviewSuggestion: jsonb("review_suggestion").$type<ReviewSuggestion>(),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     // Set when a person corrected the text by hand (PUT .../scaffolding/
     // translations/:lang); review fields are then null. "Re-translate all"
@@ -158,10 +170,14 @@ export const sectionTranslations = pgTable(
     title: text("title").notNull(),
     sourceTitle: text("source_title").notNull(),
     deeplGlossaryId: text("deepl_glossary_id"),
-    // Claude sanity check of DeepL's output (flag-only, never a rewrite):
+    // Claude sanity check of DeepL's output (flags + suggested fix, never a rewrite):
     // 'ok' | 'flagged'; null = not reviewed (reviewer failed or unavailable).
     reviewStatus: text("review_status"),
     reviewNote: text("review_note"),
+    // Suggested fix per flagged field (e.g. { lessonName: { text, source } }) —
+    // a DeepL retry that passed Claude's re-check, else Claude's own wording.
+    // Advice only, applied by a person as a correction. Null unless flagged.
+    reviewSuggestion: jsonb("review_suggestion").$type<ReviewSuggestion>(),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     // Set when a person corrected the text by hand (PUT .../scaffolding/
     // translations/:lang); review fields are then null. "Re-translate all"
@@ -188,10 +204,14 @@ export const lessonTranslations = pgTable(
     sourceLessonName: text("source_lesson_name").notNull(),
     sourceDescription: text("source_description"),
     deeplGlossaryId: text("deepl_glossary_id"),
-    // Claude sanity check of DeepL's output (flag-only, never a rewrite):
+    // Claude sanity check of DeepL's output (flags + suggested fix, never a rewrite):
     // 'ok' | 'flagged'; null = not reviewed (reviewer failed or unavailable).
     reviewStatus: text("review_status"),
     reviewNote: text("review_note"),
+    // Suggested fix per flagged field (e.g. { lessonName: { text, source } }) —
+    // a DeepL retry that passed Claude's re-check, else Claude's own wording.
+    // Advice only, applied by a person as a correction. Null unless flagged.
+    reviewSuggestion: jsonb("review_suggestion").$type<ReviewSuggestion>(),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     // Set when a person corrected the text by hand (PUT .../scaffolding/
     // translations/:lang); review fields are then null. "Re-translate all"
@@ -233,6 +253,8 @@ export interface ProcessingJobProgress {
     lessonsOk: number;
     totals: { segments: number; clipsInDb: number; clipsInBox: number };
     problems: { lessonId?: string; problem: string }[];
+    /** Not done yet, grouped by kind (absent on audits from before 2026-12-17). */
+    missing?: { what: string; detail?: string; lessonIds: string[] }[];
     warnings: { lessonId?: string; warning: string }[];
   };
 }

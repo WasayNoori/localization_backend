@@ -9,6 +9,7 @@ import {
   lessons,
   lessonTranslations,
   sectionTranslations,
+  type ReviewSuggestion,
 } from "../../db/schema.js";
 import { courseTitlesStale, lessonTitlesStale } from "../translation/translateScaffolding.js";
 import { getLocalizationCoverage, sumCoverage, type LanguageCoverage } from "./getLocalizationCoverage.js";
@@ -47,12 +48,26 @@ export interface CourseStructureLesson {
 export interface ScaffoldingReview {
   status: "ok" | "flagged" | null;
   note: string | null;
+  /** Suggested fix per flagged field ({ lessonName, description, title, courseName } → { text, source }); null if none. */
+  suggestion: ReviewSuggestion | null;
   edited: boolean;
 }
 
-export const reviewOf = (r: { reviewStatus: string | null; reviewNote: string | null; editedAt: Date | null }): ScaffoldingReview => ({
+/** Rows written before suggestions had a source stored plain strings — those were Claude's. */
+function normalizeSuggestion(s: ReviewSuggestion | Record<string, string> | null): ReviewSuggestion | null {
+  if (!s) return null;
+  return Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === "string" ? { text: v, source: "claude" as const } : v]));
+}
+
+export const reviewOf = (r: {
+  reviewStatus: string | null;
+  reviewNote: string | null;
+  reviewSuggestion: ReviewSuggestion | Record<string, string> | null;
+  editedAt: Date | null;
+}): ScaffoldingReview => ({
   status: r.reviewStatus === "ok" || r.reviewStatus === "flagged" ? r.reviewStatus : null,
   note: r.reviewNote,
+  suggestion: r.reviewStatus === "flagged" ? normalizeSuggestion(r.reviewSuggestion) : null,
   edited: r.editedAt !== null,
 });
 
@@ -68,7 +83,7 @@ export interface CourseStructure {
   id: string;
   courseName: string;
   description: string | null;
-  status: string | null;
+  status: "Draft" | "Released";
   boxFolderId: string | null;
   mondayBoardId: string | null;
   updatedAt: Date;

@@ -1067,3 +1067,125 @@ Now:
   rather than a second preview inside the dialog; the dialog only picks the
   source (monday.com preselected when a board was given). The sample JSON is
   generated for the new course's id, so the import's id check passes.
+
+## Audit: "missing" is not a failure (2026-12-17)
+- The audit used to list every gap as a problem, one per lesson: 27ut EN
+  showed "10 problem(s)" — ten identical "Not parsed — no segments" lines
+  for lessons with no script yet — marked the audio job **Failed** and put
+  two items on Home ("Job failed", "Audit not passing") for one cause.
+- Now two kinds of finding: **missing** (not done yet: no script, not split,
+  not translated, no audio yet, quiz/outline not in Box) and **problems**
+  (something exists but is wrong: Box file isn't the database's, failed QC,
+  duplicate active clips, clips the database says are in Box but aren't).
+  Missing is grouped by kind with its lessons, so one cause is one line.
+- `ok` still means complete (neither), so the Audit step only turns done
+  when everything is there. Only problems fail the audio job, mark the
+  step "needs attention", or reach Home's attention list; missing work is
+  already the earlier steps' (and the Next step card's) business.
+- Chose a separate `missing[]` over a severity field on `problems[]`: the
+  two read differently (grouped by kind vs. per lesson), and older stored
+  audits stay valid (`missing` absent = none recorded).
+- Course-level checks (`ICourseAuditCheck`) return `missing` too: outline
+  items not translated and a workbook not in Box are missing; outdated items
+  and a workbook still in English are problems. Supersedes the "both are
+  problems" part of "The course audit also checks the outline and the quiz".
+- Console: the languages grid's Audit chip opens the findings under its row
+  (problems red, "not done yet" neutral). Stored audits from before this
+  keep their old problems until the next audio run.
+
+## Audit labels and Home's attention list: short and per course (2026-12-18)
+- Missing findings are named for what's missing — `Missing script`,
+  `Missing translation`, `Missing audio`, `Missing quiz`, `Missing outline
+  workbook` — with an optional `detail` (Box path, what to do) instead of
+  sentences like "not in Box yet". `ICourseAuditCheck.missing` returns
+  `{ what, detail? }`, no longer prefixed with the check's name.
+- Home's "Needs attention" is one row per course (labels such as "Job
+  failed · FR", "Flagged translation · ES"), the individual items and their
+  links under "Details" — the per-item rows grew with every language and
+  buried which courses needed someone. Grouping is the console's; the
+  dashboard endpoint still returns flat items.
+
+
+## Audits go out of date when later work finishes (2026-12-18)
+- An audit is a snapshot stored on its audio job. When another job in the
+  same language completes after it (quiz, translate, audio — not
+  Segments.txt/Script.txt runs), the audit is **outdated**: shown as "Out of
+  date — re-run" (neutral), never an attention item, never "Audited".
+  Example: 25PDMStd's Oct 23 audits said the quiz was missing; the quizzes
+  were translated Nov 20, yet Home kept listing "Audit problem".
+- Chose this over re-auditing on every page load (Box reads, ~1 s per
+  lesson) or a stored "invalidated" flag (every job type would have to know
+  to set it). Cost: an unrelated later job also marks the audit outdated —
+  acceptable, it only asks for a re-run.
+- An audio job failed only by its audit's problems counts as `completed` in
+  `latestJobs` (dashboard and course page) — the Audit column carries the
+  problem, so it isn't shown twice as "Failed" audio.
+
+## Released courses are read-only (2026-12-18)
+- A fail-safe against changing a live course's translations by accident:
+  one `preHandler` hook (`src/plugins/course-lock.ts`, asking
+  `ICourseLock` → `DbCourseLock`) answers 409 to every write naming a
+  Released course, or a lesson/segment in one. One hook over the whole /api
+  scope instead of a check in each route, so new routes are covered by
+  default; a route opts out with `config: { courseLockExempt: true }`
+  (only `PATCH /courses/:courseId`, which is how the course goes back to
+  Draft).
+- Status null = Draft (most courses have none set). A lesson shared by
+  several courses is locked if any of them is Released (one join, so it
+  came free). Anyone can switch a course back to Draft — no role check;
+  it's a guard against accidents, not a permission.
+- Jobs already queued or resumed aren't stopped by a later switch to
+  Released; the lock is checked when a request starts work.
+- Console: a Released course and its lesson pages show a "Released —
+  read-only" banner with "Switch to Draft", and their actions sit in a
+  disabled `<fieldset>` (also disables read-only buttons such as downloads
+  inside it — accepted for now).
+
+## Course status is required: Draft or Released (2026-12-18)
+- `courses.status` is `NOT NULL DEFAULT 'Draft'` (migration 0020; existing
+  nulls became Draft). A course is always one or the other — "not set" was
+  meaningless once Released started locking courses. Supersedes "status
+  null counts as Draft" in "Released courses are read-only".
+- Create and import default to Draft; import without `status` still leaves
+  an existing course's status unchanged.
+
+## Claude's flags come with a suggested fix (2026-12-18)
+- Supersedes "never proposes alternatives" in the scaffolding review
+  entry. A flag alone told the reviewer *what* was wrong but left them to
+  write the fix in a language they may not read. Claude now returns, for
+  flagged items only, the full corrected translation with the smallest
+  change that fixes the error.
+- Still advice: DeepL's text stays stored; the console's "Use
+  suggestion…" opens the correction form prefilled, and saving is a normal
+  hand correction (which clears the flag and suggestion). Nothing is
+  applied automatically.
+- Stored per field in `review_suggestion` jsonb on the three
+  `*_translations` tables (migration 0021) — one row holds name +
+  description, each flagged separately.
+- Flags from before this have no suggestion: `mode: "flagged"` on the
+  scaffolding command re-checks only flagged rows with Claude (no DeepL,
+  cheap) to add one; it may also clear a flag Claude no longer stands by.
+  Same endpoint, same actor — a mode, not a new route.
+- Quiz review verdicts carry the suggestion too but the quiz doesn't store
+  or show it yet.
+
+## Flags: retry DeepL with Claude's instruction before suggesting Claude's wording (2026-12-18)
+- Refines "Claude's flags come with a suggested fix". DeepL stays the
+  translator: for each flagged item Claude also returns a one-line
+  word-choice instruction; the item is sent to DeepL once more (same
+  glossary/context + `custom_instructions`), Claude re-checks the retries
+  in one call, and a passing retry is the suggestion (`source: "deepl"`).
+  Only if the retry fails (or DeepL returns the same text) is Claude's own
+  wording suggested (`source: "claude"`). Still never applied
+  automatically.
+- Why: tested on 25PDMStd (2026-12-18) — the FR/IT glossaries map
+  "Datum" → Référence/Riferimento and DeepL applies it to "data" (its
+  plural). With the glossary on, the instruction 'Translate "data" as
+  "données"…' fixed every case and left real "references" alone. The
+  glossary itself still needs a "Data" entry (to be done by hand) —
+  the retry only fixes flagged items, it doesn't prevent the next one.
+- Cost: one small DeepL request per flagged item + one Claude call per
+  run; flags are rare. Also applies to `mode: "flagged"` (re-check), so
+  existing flags get a DeepL-retry suggestion too.
+- `review_suggestion` became `{ field: { text, source } }`; rows stored as
+  plain strings (only possible in local testing of 0021) read as Claude's.

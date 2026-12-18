@@ -124,6 +124,6 @@ export function fakeTranslation(): ITranslationService & { calls: number } {
 
 export const okReviewer: ITranslationReviewer = {
   async review(request) {
-    return request.items.map((i) => ({ key: i.key, flagged: false, reason: null }));
+    return request.items.map((i) => ({ key: i.key, flagged: false, reason: null, suggestion: null, instruction: null }));
   },
 };

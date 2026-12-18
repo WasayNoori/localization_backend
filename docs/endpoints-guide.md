@@ -21,6 +21,16 @@ or the `x-api-key` header (scripts, Postman, Swagger; acts as admin) — else
 `401`. Exceptions (`config: { public: true }`): `GET /health`,
 `POST /auth/login`, `POST /auth/logout` (and Swagger, `/api/docs`).
 
+**Released courses are read-only.** Every `POST`/`PUT`/`PATCH`/`DELETE`
+naming a course (`:courseId`, or `id` in the `POST /courses/import` body), a
+lesson (`:lessonId`) or a segment (`:segmentId`) of a course whose status is
+`Released` gets `409 { error: "CourseReleased", message }` — including
+`?dryRun=true` previews. A lesson is locked when any of its courses is
+Released. Open: reads (incl. the audit), `PATCH /courses/:courseId` (set it
+back to Draft) and any request whose body sets `status: "Draft"`. Status
+is always Draft or Released (new courses: Draft). Hook: `src/plugins/course-lock.ts`
+(`config: { courseLockExempt: true }` exempts a route).
+
 ---
 
 ## Logins — `/auth/*`, `/users` (local-auth module, interim until Entra ID)
@@ -206,18 +216,33 @@ The course description is also part of the outline sent as context.
    English titles) as `context`.
 2. Claude (`ITranslationReviewer`) reviews the new translations with the
    same outline and flags only clearly wrong items — meaning lost or
-   contradicted, nonsense in a CAD context, wrong language, garbled. It
-   never suggests alternatives; DeepL's text is always what's stored.
-3. Writes `course_translations`, `section_translations`,
-   `lesson_translations` with `review_status` (`ok` / `flagged` / null)
-   and `review_note`.
+   contradicted, nonsense in a CAD context, wrong language, garbled. For
+   each flagged item it also returns a suggested fix and a short
+   word-choice instruction for DeepL.
+3. **Retry:** each flagged item with an instruction goes to DeepL once
+   more, alone (same glossary and context + the instruction as
+   `custom_instructions`); Claude re-checks the retries in one call. A
+   retry Claude passes becomes the suggestion (`source: "deepl"`); else
+   Claude's own wording stays (`source: "claude"`). Advice only — DeepL's
+   first text is what's stored; a person applies a suggestion as a hand
+   correction (`PUT` below). A retry failure just keeps Claude's wording.
+4. Writes `course_translations`, `section_translations`,
+   `lesson_translations` with `review_status` (`ok` / `flagged` / null),
+   `review_note` and `review_suggestion` (`{ <field>: { text, source } }`,
+   flagged fields only; shown as `review.suggestion` in
+   `GET /courses/:courseId`).
 
-Body (optional): `{ mode: "missing" | "all" }` — `missing` (default) sends
-only never-translated or English-changed items; `all` re-translates and
-re-reviews everything except hand corrections whose English is unchanged
-(see `PUT` below). Returns `{ courseId, targetLanguage, mode,
-translated: {course, sections, lessons}, skipped: {…}, keptCorrections,
-review: { ran, flagged, error } }`. A reviewer failure (no `anthropic-api-key`, Claude
+Body (optional): `{ mode: "missing" | "all" | "flagged" }` — `missing`
+(default) sends only never-translated or English-changed items; `all`
+re-translates and re-reviews everything except hand corrections whose
+English is unchanged (see `PUT` below); `flagged` re-translates nothing —
+Claude re-checks the rows flagged now (stored text) with the same retry
+(DeepL only for the retries), giving each a suggested fix (how flags from
+before suggestions get one) and clearing a flag it no longer stands by.
+Returns `{ courseId, targetLanguage, mode, translated: {course, sections,
+lessons}, skipped: {…}, keptCorrections, review: { ran, flagged, retried,
+retryFixed, error }, rechecked? }` (`rechecked`: `flagged`
+mode only, items sent). A reviewer failure (no `anthropic-api-key`, Claude
 down) is reported in `review.error` — translations are still saved,
 unreviewed. `400` for `en` or an unknown `mode`, `404` unknown course,
 `502` if DeepL fails (nothing written). Sync on purpose — a few batched
@@ -265,14 +290,21 @@ of queries whatever the course count:
 - `attention[]` — `{ kind, courseId, courseName, language, count, detail,
   jobId }`. `failed-job`: the newest job of a kind (course + type + language,
   text-only audio jobs counted apart) failed — a later success clears it.
-  `audit-failed`: the newest audio job's audit didn't pass. `stale-lessons`:
+  `audit-failed`: the newest audio job's audit found problems (missing work
+  alone isn't one; a job failed only by its audit is listed once, as this;
+  an out-of-date audit isn't one).
+  `stale-lessons`:
   scripts changed after the split. `flagged-names`: Claude-flagged
   names/descriptions per language.
 - `courses[]` — `GET /courses` fields plus `boxFolderId`, `mondayBoardId`,
   `scaffoldingTotal` (course name + sections + lessons), `readiness` counts
   and `languages[]`: `{ language, translated, audioReady, lessonsComplete,
   scaffolding: { translated, flagged } | null (English), audit: { ok,
-  problems, checkedAt } | null, latestJobs: { <type>: status } }`. Languages
+  problems, missing, checkedAt, outdated } | null (`missing` = lessons not
+  done yet, course-level items one each; `outdated` = another completed job
+  in that language — quiz, translate, audio; not Segments.txt/Script.txt —
+  finished after `checkedAt`), latestJobs: { <type>: status } }` (an audio
+  job failed only by its audit reads `completed`). Languages
   with no work are absent.
 - `usage.deeplBilledCharactersThisMonth` — `billed_characters` summed over
   segment translations stored since the 1st (UTC). Rows replaced later
@@ -283,7 +315,7 @@ of queries whatever the course count:
 ## `GET /courses`
 
 Sync, read-only — `listCourses` (`src/services/catalog/listCourses.ts`).
-Every course with `status` (`Released` | `Draft` | null), `sectionCount`,
+Every course with `status` (`Draft` | `Released`), `sectionCount`,
 `lessonCount`, `segmentCount`, and `coverage[]` per language
 (`translated`, `audioReady` segment counts, `lessonsComplete`). Counts come
 from `getLocalizationCoverage` — three grouped queries, independent of
@@ -701,8 +733,8 @@ persisted pipeline path.
 - `PUT /courses/:courseId/outputs/outline/:language` — body: the raw `.xlsx` (Content-Type `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), as built by the console's Excel export. Saved as `<course Box folder>/<LANG>/<courseId> Outline <LANG>.xlsx`; an existing file of that name gets a new version (same file id, history kept). → `{ fileId, path, unchanged }`. 400 no Box folder / not an .xlsx, 404 unknown course. Raw bodies are accepted only on this route (content-type parser scoped to its plugin).
 
 ### Course audio job
-- `POST /courses/:courseId/localizations/:targetLanguage/generate` → `202 { jobId, job }`. For one language (`en` too), into the course's Box folder, per lesson: writes `<Language> Segments.txt` (unchanged files skipped), then every missing clip (`<LANG>/<lessonId>/<Language> Clips/…`). Body `{ segmentsOnly: true }` writes the Segments.txt files only — no voice needed, no clips, no audit; lessons not written are in `skipped` with why. Body `{ scriptOnly: true }` does the same with `<Language> Script.txt` (next to Segments.txt): the full lesson script, unnumbered, the segments joined into one paragraph; `stats { scriptFiles }`. Both flags → 400. Lessons not fully translated are skipped (no DeepL). Re-running continues. Progress: `succeeded`, `failed`, `skipped`, `stats { segmentFiles, clips, characters }`. 400 no Box folder / no voice, 404, 409 active job for that language or an active split job for the course. Audio jobs of one course run one after another in the order started (`pending` with phase `queued` while waiting); the console starts the ticked languages English first, then each target. Ends with the completeness audit below (phase `auditing`); the result is `progress.audit`, and a failed audit makes the job `failed`.
-- `GET /courses/:courseId/localizations/:targetLanguage/audit` → `{ courseId, language, ok, checkedAt, lessons, lessonsOk, totals { segments, clipsInDb, clipsInBox }, problems[], warnings[] }`. Sync, read-only (Box read fresh, ~1 s per lesson). Problems, per lesson: not parsed; a segment with no active clip or more than one; a clip with no Box file id or failed QC; no lesson folder, `<Language> Segments.txt` or `<Language> Clips` folder in Box; a clip file 001…N missing in Box, or not the file the database points to. Course-level, translated languages only (no `lessonId`, prefixed with the check's name): `Outline:` every outline item (course name/description, section titles, lesson names/descriptions) translated and not outdated, and `<LANG>/<courseId> Outline <LANG>.xlsx` in Box, saved after the translation (a workbook whose "not translated yet" note shows English cells fails); `Quiz:` `<LANG>/Quiz Questions/<courseId> Quiz Questions <LANG>.xlsx` in Box. Warnings: gaps in lesson numbering (`…03_01`, `…03_03`), extra files in a Clips folder, lesson folders in Box not in the course. 400 no Box folder, 404.
+- `POST /courses/:courseId/localizations/:targetLanguage/generate` → `202 { jobId, job }`. For one language (`en` too), into the course's Box folder, per lesson: writes `<Language> Segments.txt` (unchanged files skipped), then every missing clip (`<LANG>/<lessonId>/<Language> Clips/…`). Body `{ segmentsOnly: true }` writes the Segments.txt files only — no voice needed, no clips, no audit; lessons not written are in `skipped` with why. Body `{ scriptOnly: true }` does the same with `<Language> Script.txt` (next to Segments.txt): the full lesson script, unnumbered, the segments joined into one paragraph; `stats { scriptFiles }`. Both flags → 400. Lessons not fully translated are skipped (no DeepL). Re-running continues. Progress: `succeeded`, `failed`, `skipped`, `stats { segmentFiles, clips, characters }`. 400 no Box folder / no voice, 404, 409 active job for that language or an active split job for the course. Audio jobs of one course run one after another in the order started (`pending` with phase `queued` while waiting); the console starts the ticked languages English first, then each target. Ends with the completeness audit below (phase `auditing`); the result is `progress.audit`. Audit problems (or a lesson that failed, or an audit that couldn't run) make the job `failed`; missing work alone (no script, not translated…) doesn't — the job is `completed`.
+- `GET /courses/:courseId/localizations/:targetLanguage/audit` → `{ courseId, language, ok, checkedAt, lessons, lessonsOk, totals { segments, clipsInDb, clipsInBox }, problems[], missing[], warnings[] }`. Sync, read-only (Box read fresh, ~1 s per lesson). `ok` = complete (nothing missing, nothing wrong). **Missing** = not done yet, not an error, grouped `{ what, detail?, lessonIds[] }` (one entry per kind; `lessonIds` empty = course-level, `detail` = where/how): `Missing script`, `Not split`, `Missing translation` (targets), `Missing audio`, `Missing clip(s) … of N`, `Missing <Language> Segments.txt`, `Missing outline translation`, `Missing outline workbook`, `Missing quiz`. **Problems** = something there but wrong, per lesson (`{ lessonId?, problem }`): a segment with more than one active clip; a clip with no Box file id or failed QC; clips the database says are in Box but the lesson folder, Clips folder or clip file isn't there, or the Box file isn't the one the database points to. Course-level, translated languages only (no `lessonId`, prefixed with the check's name): `Outline:` items outdated (English changed since), or `<LANG>/<courseId> Outline <LANG>.xlsx` in Box still showing English (saved before the translation). Warnings: gaps in lesson numbering (`…03_01`, `…03_03`), extra files in a Clips folder, lesson folders in Box not in the course. 400 no Box folder, 404.
 - `GET /courses/:courseId/characters?languages=fr,es` → `{ courseId, countedAt, english { characters, segments, segmentCharacters, unparsedLessons, unparsedCharacters, lessonsWithoutScript }, languages[] { language, translation { done, remaining } | null, audio { done, remaining, remainingEstimated }, expansionRatio } }`. Computed on demand (nothing stored), read-only. English = parsed segments + scripts of unparsed lessons. `translation` is in English characters (DeepL bills the source; null for `en`). `audio` is spoken characters (ElevenLabs): done = active clips; remaining = segments with no active clip (same rule as the audio job), using the translation when there is one, otherwise English × `expansionRatio` (this course's translated/English ratio, else all courses', else 1) — that estimated part is `remainingEstimated`. Default languages: `en` + every language with a voice or translation setting. 400 bad language code, 404.
 - `GET /courses/:courseId/jobs` — the course's latest 20 jobs (split + translate + generate), newest first, so a page can resume polling.
 

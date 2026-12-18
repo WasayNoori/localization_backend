@@ -29,11 +29,15 @@ const SYSTEM_PROMPT = `You check machine translations of e-learning course text 
 Your only job is to catch translations that are clearly WRONG. Flag an item only when:
 - its meaning contradicts the English or loses what it says, or
 - it makes no sense in a CAD / engineering-simulation context (for example a technical term rendered with an unrelated everyday meaning), or
-- it is in the wrong language, untranslated where translation was clearly needed, truncated or garbled.
+- it is in the wrong language or mixes in words from another language (e.g. a French word in a Spanish text), untranslated where translation was clearly needed, truncated or garbled.
 
-Do NOT flag style, tone, word order, terminology preferences, capitalisation, or anything you would merely phrase differently. Product and feature names left in English (SOLIDWORKS, eDrawings, PropertyManager, Simulation) are fine. Never propose an alternative translation. When in doubt, do not flag.
+Do NOT flag style, tone, word order, terminology preferences, capitalisation, or anything you would merely phrase differently. Product and feature names left in English (SOLIDWORKS, eDrawings, PropertyManager, Simulation) are fine. When in doubt, do not flag.
 
-Return a verdict for every key using the record_verdicts tool. Give a reason (one short English sentence saying what is wrong) only for flagged items.`;
+Return a verdict for every key using the record_verdicts tool. Only for flagged items, give:
+- reason: one short English sentence saying what is wrong;
+- suggestion: the full corrected translation, in the target language, changing only what fixes the error and keeping DeepL's wording everywhere else. A person reviews it before it is used.
+- instruction: one short English instruction for the machine translator that would prevent the error, naming the English word and the right word in THIS item's target language (never another language's word), e.g. for French: 'Translate "data" as "données" (stored information), never as a reference.' At most 250 characters.
+Never give a suggestion for an item you did not flag.`;
 
 const VERDICT_TOOL = {
   name: "record_verdicts",
@@ -49,6 +53,14 @@ const VERDICT_TOOL = {
             key: { type: "string" },
             flagged: { type: "boolean" },
             reason: { type: "string", description: "Only when flagged: what is clearly wrong, one sentence." },
+            suggestion: {
+              type: "string",
+              description: "Only when flagged: the whole corrected translation (target language), changing only what fixes the error.",
+            },
+            instruction: {
+              type: "string",
+              description: "Only when flagged: a short English word-choice instruction for the machine translator (max 250 characters).",
+            },
           },
           required: ["key", "flagged"],
         },
@@ -118,7 +130,7 @@ export class ClaudeTranslationReviewer implements ITranslationReviewer {
 
     const body = (await response.json()) as {
       stop_reason?: string;
-      content: { type: string; name?: string; input?: { verdicts?: { key: string; flagged: boolean; reason?: string }[] } }[];
+      content: { type: string; name?: string; input?: { verdicts?: { key: string; flagged: boolean; reason?: string; suggestion?: string; instruction?: string }[] } }[];
     };
     const toolUse = body.content.find((c) => c.type === "tool_use" && c.name === VERDICT_TOOL.name);
     if (!toolUse?.input?.verdicts) {
@@ -130,6 +142,12 @@ export class ClaudeTranslationReviewer implements ITranslationReviewer {
     const asked = new Set(items.map((it) => it.key));
     return raw
       .filter((v) => asked.has(v.key))
-      .map((v) => ({ key: v.key, flagged: !!v.flagged, reason: v.flagged ? (v.reason?.trim() || "Flagged without a reason") : null }));
+      .map((v) => ({
+        key: v.key,
+        flagged: !!v.flagged,
+        reason: v.flagged ? v.reason?.trim() || "Flagged without a reason" : null,
+        suggestion: v.flagged ? v.suggestion?.trim() || null : null,
+        instruction: v.flagged ? v.instruction?.trim().slice(0, 300) || null : null,
+      }));
   }
 }

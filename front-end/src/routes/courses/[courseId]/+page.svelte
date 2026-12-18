@@ -1,10 +1,11 @@
 <script lang="ts">
 	import CourseJobsPanel from '$lib/components/course-jobs-panel.svelte';
 	import QuizTranslationPanel from '$lib/modules/quiz/quiz-translation-panel.svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { correctCourseScaffolding, saveOutlineToBox, translateCourseScaffolding } from '$lib/api/courses';
 	import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
+	import ReleasedBanner from '$lib/components/released-banner.svelte';
 	import type { ScaffoldingCorrections, ScaffoldingMode, ScaffoldingReview } from '$lib/types/catalog';
 	import LocalizedText from '$lib/components/localized-text.svelte';
 	import TranslationStatus from '$lib/components/translation-status.svelte';
@@ -27,13 +28,13 @@
 	import { STALE_SPLIT_LABEL, lessonStageLabel } from '$lib/localization/status-labels';
 	import type { CourseStructureLesson, CourseStructureSection } from '$lib/types/catalog';
 	import type { Notice } from '$lib/types/notice';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { getTtsOptions } from '$lib/api/voice-settings';
 	import { AUDIO_LANGUAGES } from '$lib/config/languages';
 	import CourseLanguagesGrid from '$lib/components/course-languages-grid.svelte';
 	import NextStepCard from '$lib/components/next-step-card.svelte';
 	import PipelineStepper from '$lib/components/pipeline-stepper.svelte';
-	import { factsFromCourse, nextStep, productionLanguages, stepStates, type CourseSection } from '$lib/localization/pipeline';
+	import { attentionReasons, factsFromCourse, factsFor, flaggedLanguages, nextStep, productionLanguages, stepStates, type CourseSection, type StepId } from '$lib/localization/pipeline';
 
 	let { data } = $props();
 	const course = $derived(data.course);
@@ -41,7 +42,10 @@
 	// Pipeline: where the course stands in the seven steps, and the one next action.
 	const production = $derived(productionLanguages(AUDIO_LANGUAGES, data.voices?.map((v) => v.targetLanguage) ?? null));
 	const facts = $derived(factsFromCourse(course, data.jobs, production));
+	/** Released courses are read-only: actions below sit in a disabled fieldset; the backend refuses changes anyway. */
+	const released = $derived(course.status === 'Released');
 	const states = $derived(stepStates(facts));
+	const reasons = $derived(attentionReasons(facts));
 	const next = $derived(nextStep(facts));
 	let voiceNames = $state<Record<string, string>>({});
 	untrack(() =>
@@ -54,6 +58,32 @@
 	function openSection(section: CourseSection) {
 		opened[section] = true;
 		requestAnimationFrame(() => document.getElementById(`section-${section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+	}
+
+	/** A stepper tile: go where that step is done — or, when it needs attention, where it's fixed. */
+	async function goToStep(step: StepId) {
+		switch (step) {
+			case 'course':
+				if (!course.boxFolderId) return goto(`/courses/${encodeURIComponent(course.id)}/edit`);
+				return openSection('usage');
+			case 'scripts':
+				return openSection('lessons');
+			case 'translate': {
+				// Flagged names are fixed in the Lessons list, filtered to what Claude flagged.
+				const flagged = flaggedLanguages(facts);
+				if (flagged.length) return showFlagged(flagged[0]);
+				return openSection('requests');
+			}
+			case 'deliverables':
+				return openSection(facts.production.some((c) => factsFor(facts, c).latestJobs.quiz === 'failed') ? 'quiz' : 'names');
+			default:
+				return openSection('requests');
+		}
+	}
+	/** The Lessons list in one language, narrowed to what Claude flagged there. */
+	async function showFlagged(code: string) {
+		await goto(`?lang=${code}&flagged=1`, { noScroll: true, keepFocus: true });
+		openSection('lessons');
 	}
 	/** Remounting the jobs panel makes it load and poll jobs started from the Next step card. */
 	let jobsKey = $state(0);
@@ -85,6 +115,12 @@
 	const tr = <T extends { language: string }>(list: T[]) => list.find((t) => t.language === titleLang);
 	const courseTr = $derived(tr(course.translations));
 	const isFlagged = (list: Reviewed[]) => list.some((t) => t.language === titleLang && t.review.status === 'flagged');
+	/** Flags in the shown language without a suggested fix (older flags) — "Get suggested fixes" re-checks them. */
+	const unsuggested = $derived(
+		[course.translations, ...course.sections.map((s) => s.translations), ...allLessons.map((l) => l.translations)]
+			.flatMap((list) => list.filter((t) => t.language === titleLang && t.review.status === 'flagged'))
+			.filter((t) => !t.review.suggestion || Object.keys(t.review.suggestion).length === 0).length
+	);
 
 	// With a language, ?flagged=1 narrows the outline to what Claude flagged and ?long=1 to names too long for a tile.
 	interface OutlineFilter {
@@ -124,9 +160,21 @@
 
 	// Which item's correction form is open: 'course' | 'section:<id>' | 'lesson:<id>'.
 	let editing = $state<string | null>(null);
+	/** Claude's suggested fix the open form starts from ("Use suggestion…"); null = the stored text. */
+	let prefill = $state<Record<string, string> | null>(null);
+	async function edit(target: string | null, suggestion: Record<string, string> | null = null) {
+		// The form reads its fields when it opens: close it first so switching to the suggestion takes effect.
+		if (editing === target && target !== null) {
+			editing = null;
+			await tick();
+		}
+		editing = target;
+		prefill = suggestion;
+	}
 	async function saveCorrection(corrections: ScaffoldingCorrections) {
 		await correctCourseScaffolding(course.id, titleLang, corrections);
 		editing = null;
+		prefill = null;
 		await invalidateAll();
 	}
 
@@ -134,12 +182,14 @@
 		confirmAll = null;
 		const name = findLanguage(code)?.name ?? code;
 		busy = true;
-		notice = { kind: 'working', title: `Translating course scaffolding to ${name}…` };
+		notice = { kind: 'working', title: mode === 'flagged' ? `Claude is re-checking the ${name} flags…` : `Translating course scaffolding to ${name}…` };
 		try {
 			const r = await translateCourseScaffolding(course.id, code, mode);
 			const sent = r.translated.course + r.translated.sections + r.translated.lessons;
 			const lines = [
-				sent === 0
+				mode === 'flagged'
+					? `${r.rechecked ?? 0} flagged name(s)/description(s) re-checked — nothing re-translated (DeepL only for retries).`
+					: sent === 0
 					? 'Everything was already translated and up to date.'
 					: `${r.translated.sections} section titles, ${r.translated.lessons} lessons (name + description)${r.translated.course ? ' and the course name' : ''} translated.`
 			];
@@ -148,8 +198,12 @@
 				lines.push(
 					r.review.flagged === 0
 						? 'Claude found nothing clearly wrong.'
-						: `Claude flagged ${r.review.flagged} item(s) as clearly wrong — view titles in ${code.toUpperCase()} to see them.`
+						: `Claude flagged ${r.review.flagged} item(s) as clearly wrong, each with a suggested fix — view titles in ${code.toUpperCase()} to see them.`
 				);
+				if (r.review.retried)
+					lines.push(
+						`${r.review.retried} flagged item(s) retried with DeepL using Claude's instruction: ${r.review.retryFixed} came back right (suggested as "DeepL retry"), the rest keep Claude's wording.`
+					);
 			}
 			notice = {
 				kind: r.review.error ? 'partial' : 'success',
@@ -218,6 +272,7 @@
 	function coverageDetail(code: string): string {
 		const c = coverageFor(course.coverage, code);
 		if (!c || (c.translated === 0 && c.audioReady === 0)) return 'Not started';
+		if (code === 'en') return `${c.audioReady} of ${course.segmentCount} segments with audio · ${c.lessonsComplete} of ${lessonTotal} lessons complete`;
 		return `${c.translated} of ${course.segmentCount} segments translated · ${c.lessonsComplete} of ${lessonTotal} lessons complete`;
 	}
 
@@ -285,19 +340,20 @@
 			stale={courseTr?.stale}
 			review={courseTr?.review}
 			missingLabel="Course name not translated yet"
-			onedit={() => (editing = 'course')}
+			onedit={() => edit('course')}
+			onsuggest={(sug) => edit('course', sug)}
 		/>
 		{#if editing === 'course' && courseTr}
 			<CorrectionForm
 				language={titleLang}
 				fields={[
-					{ key: 'courseName', label: 'Course name', english: course.courseName, value: courseTr.courseName },
+					{ key: 'courseName', label: 'Course name', english: course.courseName, value: prefill?.courseName ?? courseTr.courseName, current: courseTr.courseName },
 					...(course.description && courseTr.description !== null
-						? [{ key: 'courseDescription', label: 'Course description', english: course.description, value: courseTr.description, multiline: true }]
+						? [{ key: 'courseDescription', label: 'Course description', english: course.description, value: prefill?.description ?? courseTr.description, current: courseTr.description, multiline: true }]
 						: [])
 				]}
 				onsave={(v) => saveCorrection(v)}
-				oncancel={() => (editing = null)}
+				oncancel={() => edit(null)}
 			/>
 		{/if}
 		<p class="meta">
@@ -316,14 +372,20 @@
 	<div class="course-action">
 		<div class="detail-actions">
 			<a class="btn btn-sm" href="/courses/{encodeURIComponent(course.id)}/edit">Edit details</a>
-			<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}">Import JSON</a>
-			<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}&mode=files">Upload scripts</a>
-			{#if course.mondayBoardId}<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}&mode=monday">Import from Monday</a>{/if}
+			{#if !released}
+				<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}">Import JSON</a>
+				<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}&mode=files">Upload scripts</a>
+				{#if course.mondayBoardId}<a class="btn btn-sm" href="/courses/import?courseId={encodeURIComponent(course.id)}&mode=monday">Import from Monday</a>{/if}
+			{/if}
 		</div>
 	</div>
 </div>
 
-<PipelineStepper {states} />
+{#if released}<ReleasedBanner courseId={course.id} />{/if}
+
+<PipelineStepper {states} {reasons} onselect={goToStep} />
+
+<fieldset class="lock" disabled={released}>
 
 <div class="pipeline">
 	<NextStepCard
@@ -336,7 +398,7 @@
 		onstarted={jobsStarted}
 		onopen={openSection}
 	/>
-	<CourseLanguagesGrid {facts} voices={data.voices} {voiceNames} onopen={openSection} />
+	<CourseLanguagesGrid {facts} voices={data.voices} {voiceNames} onopen={openSection} onflagged={showFlagged} />
 </div>
 
 {#if notice}
@@ -376,15 +438,38 @@
 			{#if filter}
 				<p class="filter-note">
 					{filter.label}
+					{#if page.url.searchParams.get('flagged') === '1' && flaggedLanguages(facts).some((c) => c !== titleLang)}
+						Also flagged:
+						{#each flaggedLanguages(facts).filter((c) => c !== titleLang) as code (code)}<a class="mono" href="?lang={code}&flagged=1" data-sveltekit-noscroll>{code.toUpperCase()}</a>{' '}{/each}
+					{/if}
 					<a href="?lang={titleLang}" data-sveltekit-noscroll>Show everything</a>
 				</p>
+				{#if page.url.searchParams.get('flagged') === '1' && unsuggested > 0}
+					<p class="filter-note">
+						{unsuggested} flag(s) here have no suggested fix yet (flagged before suggestions existed).
+						<button
+							type="button"
+							class="btn btn-sm"
+							disabled={busy}
+							title="Claude re-checks the {titleLang.toUpperCase()} flags; each is retried once with DeepL using Claude's instruction. Nothing changes until you use a suggestion. A flag Claude no longer stands by is cleared."
+							onclick={() => translateScaffolding(titleLang, 'flagged')}>Get suggested fixes</button
+						>
+					</p>
+				{/if}
 				{#if visibleSections.length === 0}
 					<p class="card empty-flagged">{filter.empty}</p>
 				{/if}
 			{/if}
 			{#each visibleSections as section, sectionIndex (section.id)}
 				{@const st = tr(section.translations)}
-				<details class="card section" open={!!filter || sectionIndex === 0 || editing === `section:${section.id}`}>
+				<details
+					class="card section"
+					open={!!filter ||
+						sectionIndex === 0 ||
+						editing === `section:${section.id}` ||
+						isFlagged(section.translations) ||
+						section.lessons.some((l) => isFlagged(l.translations))}
+				>
 					<summary>
 						<span class="mono idx">S{section.sectionIndex}</span>
 						<span class="section-title"
@@ -397,7 +482,8 @@
 								stale={st?.stale}
 								review={st?.review}
 								missingLabel="Not translated yet"
-								onedit={() => (editing = `section:${section.id}`)}
+								onedit={() => edit(`section:${section.id}`)}
+								onsuggest={(sug) => edit(`section:${section.id}`, sug)}
 							/></span
 						>
 						<span class="section-meta">
@@ -408,9 +494,9 @@
 						<div class="section-edit">
 							<CorrectionForm
 								language={titleLang}
-								fields={[{ key: 'title', label: 'Section title', english: section.title, value: st.title, maxChars: TILE_NAME_MAX_CHARS }]}
+								fields={[{ key: 'title', label: 'Section title', english: section.title, value: prefill?.title ?? st.title, current: st.title, maxChars: TILE_NAME_MAX_CHARS }]}
 								onsave={(v) => saveCorrection({ sections: [{ sectionId: section.id, title: v.title }] })}
-								oncancel={() => (editing = null)}
+								oncancel={() => edit(null)}
 							/>
 						</div>
 					{/if}
@@ -442,19 +528,20 @@
 									stale={lt?.stale}
 									review={lt?.review}
 									missingLabel="Not translated yet"
-									onedit={() => (editing = `lesson:${lesson.id}`)}
+									onedit={() => edit(`lesson:${lesson.id}`)}
+									onsuggest={(sug) => edit(`lesson:${lesson.id}`, sug)}
 								/>
 								{#if editing === `lesson:${lesson.id}` && lt}
 									<CorrectionForm
 										language={titleLang}
 										fields={[
-											{ key: 'lessonName', label: 'Lesson name', english: lesson.lessonName, value: lt.lessonName, maxChars: TILE_NAME_MAX_CHARS },
+											{ key: 'lessonName', label: 'Lesson name', english: lesson.lessonName, value: prefill?.lessonName ?? lt.lessonName, current: lt.lessonName, maxChars: TILE_NAME_MAX_CHARS },
 											...(lesson.description && lt.description !== null
-												? [{ key: 'description', label: 'Description', english: lesson.description, value: lt.description, multiline: true }]
+												? [{ key: 'description', label: 'Description', english: lesson.description, value: prefill?.description ?? lt.description, current: lt.description, multiline: true }]
 												: [])
 										]}
 										onsave={(v) => saveCorrection({ lessons: [{ lessonId: lesson.id, ...v }] })}
-										oncancel={() => (editing = null)}
+										oncancel={() => edit(null)}
 									/>
 								{/if}
 							</div>
@@ -534,6 +621,15 @@
 							<button type="button" class="btn btn-sm" disabled={busy || stats.done === 0} onclick={() => (confirmAll = lang.code)}
 								>Re-translate all</button
 							>
+							{#if stats.flagged > 0}
+								<button
+									type="button"
+									class="btn btn-sm"
+									disabled={busy}
+									title="Claude looks at the {stats.flagged} flagged item(s) again; each is retried once with DeepL using Claude's instruction, and the retry is suggested if Claude passes it (else Claude's own fix). Nothing is changed until you use a suggestion. A flag Claude no longer stands by is cleared."
+									onclick={() => translateScaffolding(lang.code, 'flagged')}>Re-check flags</button
+								>
+							{/if}
 						</div>
 					</li>
 				{/each}
@@ -557,7 +653,7 @@
 		<div class="card panel">
 			<h2>Audio ready</h2>
 			<div class="coverage">
-				{#each TARGET_LANGUAGES as lang (lang.code)}
+				{#each AUDIO_LANGUAGES as lang (lang.code)}
 					<CoverageBar
 						label="{lang.label} {lang.name}"
 						percent={audioPercent(course.coverage, lang.code, course.segmentCount)}
@@ -570,12 +666,13 @@
 			<h2>Course details</h2>
 			<dl>
 				<dt>Code</dt><dd class="mono">{course.id}</dd>
-				<dt>Status</dt><dd>{course.status ?? 'Not set'}</dd>
+				<dt>Status</dt><dd>{course.status}</dd>
 				<dt>Updated</dt><dd>{dateFormat.format(new Date(course.updatedAt))}</dd>
 			</dl>
 		</div>
 	</div>
 </details>
+</fieldset>
 
 <ConfirmDialog
 	open={confirmAll !== null}
@@ -608,6 +705,12 @@
 />
 
 <style>
+	.lock {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
 	.title-langs {
 		display: flex;
 		flex-wrap: wrap;

@@ -8,6 +8,11 @@ export type CourseStatus = 'Released' | 'Draft';
 export interface ScaffoldingReview {
 	status: 'ok' | 'flagged' | null;
 	note: string | null;
+	/**
+	 * Suggested fix per flagged field (courseName, description, title, lessonName); null if none. Advice — applied as a correction.
+	 * source 'deepl' = DeepL retried with Claude's instruction and Claude passed it; 'claude' = Claude's own wording.
+	 */
+	suggestion: Record<string, { text: string; source: 'deepl' | 'claude' }> | null;
 	/** A person corrected the text by hand (status/note are then null). */
 	edited: boolean;
 }
@@ -26,7 +31,7 @@ export interface CourseLanguageCoverage extends LanguageCoverage {
 export interface CourseListItem {
 	id: string;
 	courseName: string;
-	status: CourseStatus | null;
+	status: CourseStatus;
 	sectionCount: number;
 	lessonCount: number;
 	segmentCount: number;
@@ -75,7 +80,7 @@ export interface CourseStructure {
 	courseName: string;
 	/** Learner-facing course description (scaffolding). */
 	description: string | null;
-	status: CourseStatus | null;
+	status: CourseStatus;
 	/** Top-level Box folder for this course's audio and segments; null = not set. */
 	boxFolderId: string | null;
 	/** The course's monday.com board; null = not set. */
@@ -141,7 +146,8 @@ export interface UpdateCourseScriptsResult {
 	needsReparse: string[];
 }
 
-export type ScaffoldingMode = 'missing' | 'all';
+/** flagged = no DeepL: Claude re-checks what's flagged now and adds suggested fixes. */
+export type ScaffoldingMode = 'missing' | 'all' | 'flagged';
 
 /** POST /courses/:courseId/scaffolding/translations/:targetLanguage */
 export interface TranslateScaffoldingResult {
@@ -152,8 +158,10 @@ export interface TranslateScaffoldingResult {
 	skipped: { course: number; sections: number; lessons: number };
 	/** Hand corrections left as they are (also counted in skipped). */
 	keptCorrections: number;
+	/** mode 'flagged' only: flagged items Claude re-checked. */
+	rechecked?: number;
 	/** Claude's review of this run. `error` = reviewer unavailable; translations still saved. */
-	review: { ran: boolean; flagged: number; error: string | null };
+	review: { ran: boolean; flagged: number; retried: number; retryFixed: number; error: string | null };
 }
 
 /** PUT /courses/:courseId/scaffolding/translations/:lang body — hand corrections, every part optional. */
@@ -193,7 +201,7 @@ export interface CourseDetails {
 	id: string;
 	courseName: string;
 	description: string | null;
-	status: CourseStatus | null;
+	status: CourseStatus;
 	boxFolderId: string | null;
 	mondayBoardId: string | null;
 	updatedAt: string;

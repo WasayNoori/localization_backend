@@ -151,6 +151,8 @@ export async function coursesRoute(app: FastifyInstance) {
   app.patch(
     "/courses/:courseId",
     {
+      // Editing details is how a Released course is set back to Draft.
+      config: { courseLockExempt: true },
       schema: {
         description:
           "Edits a course's details: name, description (\"\" clears), status, boxFolderId and mondayBoardId (\"\" clears). " +
@@ -239,8 +241,11 @@ export async function coursesRoute(app: FastifyInstance) {
         description:
           "Scaffolding command: translates the course name, section titles and lesson names + descriptions into " +
           "one language via DeepL (glossary + course outline as context), then Claude sanity-checks the results " +
-          "and flags only clearly wrong items (never rewrites; DeepL's text is stored). mode: 'missing' (default — " +
-          "never-translated or English-changed items only) or 'all'. A reviewer failure is reported in " +
+          "and flags only clearly wrong items. Each flagged item is retried once with DeepL using Claude's word-choice " +
+          "instruction; a retry Claude passes becomes the suggested fix (source 'deepl'), else Claude's wording (source " +
+          "'claude') — never applied, DeepL's first text stays stored. review.retried / retryFixed count them. mode: " +
+          "'missing' (default — never-translated or English-changed items only), 'all', or 'flagged' (nothing " +
+          "re-translated: Claude re-checks what's flagged now, with the same retry; rechecked = items sent). A reviewer failure is reported in " +
           "review.error; translations are still saved. 400 for 'en', 404 unknown course, 502 if DeepL fails.",
         security: [{ apiKey: [] }],
         params: {
@@ -251,7 +256,7 @@ export async function coursesRoute(app: FastifyInstance) {
         body: {
           type: "object",
           additionalProperties: false,
-          properties: { mode: { type: "string", enum: ["missing", "all"] } },
+          properties: { mode: { type: "string", enum: ["missing", "all", "flagged"] } },
         },
       },
     },
@@ -548,7 +553,9 @@ export async function coursesRoute(app: FastifyInstance) {
         description:
           "Completeness audit of a course's audio in one language (also run at the end of every course audio job). " +
           "Per lesson: one Box-linked clip per segment in the database, and in Box the lesson folder, " +
-          "'<Language> Segments.txt' and exactly clips 001…N, each the file the database points to. Warnings: gaps in " +
+          "'<Language> Segments.txt' and exactly clips 001…N, each the file the database points to. missing[] = not done " +
+          "yet, grouped { what, lessonIds } (no script, not split, not translated, no audio yet, quiz/outline not in Box); " +
+          "problems[] = something there but wrong. ok = neither. Warnings: gaps in " +
           "lesson numbering, extra files, lesson folders not in the course. Reads Box fresh; changes nothing. " +
           "Sync. 400 no Box folder, 404 unknown course.",
         security: [{ apiKey: [] }],
@@ -650,7 +657,7 @@ export async function coursesRoute(app: FastifyInstance) {
     {
       schema: {
         description:
-          "Read-only list of every course: status (Released/Draft, null until set), section/lesson/segment " +
+          "Read-only list of every course: status (Draft/Released; new courses start as Draft), section/lesson/segment " +
           "counts, and per-language coverage (translated / audioReady segment counts, lessonsComplete). " +
           "Languages with no work yet are absent from coverage — treat as zero.",
         security: [{ apiKey: [] }],

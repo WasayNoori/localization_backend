@@ -100,7 +100,7 @@ building. Remains after LCMS ships; `id` itself never changes.
 | `id`            | text, PK    | Our own stable internal id, assigned manually today. Never rekeyed — downstream references to this id never need to change |
 | `course_name`   | text        |                                                                          |
 | `description`   | text, null  | Learner-facing course description; part of the scaffolding (translated into `course_translations.description`). Set via `POST /courses/import` |
-| `status`        | text, null  | `Released` \| `Draft`. Owned by the BI app/LCMS; set via `POST /courses/import` until a catalog sync exists |
+| `status`        | text, not null, default `Draft` | `Draft` \| `Released` (never unset — migration 0020 set old nulls to Draft). Owned by the BI app/LCMS; set via `POST /courses/import` or `PATCH /courses/:courseId` until a catalog sync exists. `Released` = read-only (every change answers 409) |
 | `monday_board_id` | text, null | The course's monday.com board (numeric id). Read by the quiz module for quiz questions; set on Edit details or via import |
 | `lcms_course_id`| text, null, unique | Mapping to the LCMS-issued course id, populated once LCMS ships. Null until then |
 | `created_at`    | timestamptz | default `now()`                                                         |
@@ -212,9 +212,14 @@ All three also carry `deepl_glossary_id` (snapshot), `created_at`,
 `updated_at`, and Claude's sanity check of DeepL's output:
 `review_status` (`ok` | `flagged` | null = not reviewed), `review_note`
 (why it was flagged; for lessons prefixed `Name:` / `Description:`),
-`reviewed_at`. The review is flag-only — it never changes the stored
-translation. `edited_at` is set when a person corrected the text by hand
-(`PUT …/scaffolding/translations/:lang`; review fields are then null) and
+`review_suggestion` (jsonb `{ <field>: { text, source } }` — the
+suggested fix per flagged field, e.g. `{ "lessonName": { "text": "…",
+"source": "deepl" } }`: `deepl` = DeepL retried with Claude's instruction
+and Claude passed it, `claude` = Claude's wording; null unless flagged),
+`reviewed_at`. The review never changes the stored translation; a person
+applies a suggestion as a correction. `edited_at` is set when a person
+corrected the text by hand (`PUT …/scaffolding/translations/:lang`;
+review fields, suggestion included, are then null) and
 cleared when DeepL writes the row again. A row is **stale** when its source snapshot differs from the
 current English — same idea as `tts_clips.sentence_text`. Typed tables
 rather than one generic `(entity_type, entity_id, field)` table so every

@@ -4,7 +4,10 @@
 		label: string;
 		/** Shown under the field; omit when editing the English itself. */
 		english?: string;
+		/** What the field starts with. */
 		value: string;
+		/** The stored text "changed" is measured against, when the form starts from something else (e.g. Claude's suggested fix). Default: value. */
+		current?: string;
 		multiline?: boolean;
 		/** Shows a live character count that turns red above this many characters (a warning; saving is still allowed). */
 		maxChars?: number;
@@ -47,7 +50,8 @@
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 	const formId = `correct-${Math.random().toString(36).slice(2, 8)}`;
-	const changed = $derived(fields.some((f) => values[f.key].trim() !== f.value.trim()));
+	const stored = (f: CorrectionField) => (f.current ?? f.value).trim();
+	const changed = $derived(fields.some((f) => values[f.key].trim() !== stored(f)));
 	const empty = $derived(fields.some((f) => !values[f.key].trim()));
 
 	async function submit(event: SubmitEvent) {
@@ -56,7 +60,7 @@
 		saving = true;
 		error = null;
 		try {
-			await onsave(Object.fromEntries(fields.filter((f) => values[f.key].trim() !== f.value.trim()).map((f) => [f.key, values[f.key].trim()])));
+			await onsave(Object.fromEntries(fields.filter((f) => values[f.key].trim() !== stored(f)).map((f) => [f.key, values[f.key].trim()])));
 		} catch (err) {
 			error = err instanceof Error ? err.message : String(err);
 		} finally {
