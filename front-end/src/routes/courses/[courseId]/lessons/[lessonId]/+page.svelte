@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ReleasedBanner from '$lib/components/released-banner.svelte';
 	import { onDestroy } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { fetchClipAudio } from '$lib/api/clips';
@@ -286,6 +287,9 @@
 	<span aria-current="page">{lesson.lessonName}</span>
 </nav>
 
+{#if data.course.status === 'Released'}<ReleasedBanner courseId={data.course.id} />{/if}
+
+<fieldset class="lock" disabled={data.course.status === 'Released'}>
 <div class="heading">
 	<div class="intro">
 		<h1 class="page-title lesson-title">
@@ -528,6 +532,7 @@
 	</div>
 
 {/if}
+</fieldset>
 
 <RequestDialog
 	open={requestOpen}
@@ -548,6 +553,12 @@
 />
 
 <style>
+	.lock {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
 	.heading {
 		display: flex;
 		justify-content: space-between;

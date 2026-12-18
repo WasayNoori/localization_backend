@@ -7,7 +7,7 @@ import { getLocalizationCoverage, sumCoverage, type LanguageCoverage } from "./g
 export interface CourseListItem {
   id: string;
   courseName: string;
-  status: string | null;
+  status: "Draft" | "Released";
   boxFolderId: string | null;
   mondayBoardId: string | null;
   sectionCount: number;

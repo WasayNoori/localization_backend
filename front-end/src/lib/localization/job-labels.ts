@@ -7,8 +7,8 @@ export function jobStepLabel(type: string, progress: JobProgress): string {
 	if (type === 'parse') return 'Split';
 	if (type === 'translate') return 'Translate';
 	if (type === 'generate') {
-		if (progress.options?.segmentsOnly === 'true') return 'Segments.txt';
-		if (progress.options?.scriptOnly === 'true') return 'Script.txt';
+		if (progress.options?.segmentsOnly === 'true') return 'Segment lists';
+		if (progress.options?.scriptOnly === 'true') return 'Full scripts';
 		return 'Audio';
 	}
 	if (type === 'quiz') return 'Quiz';

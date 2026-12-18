@@ -20,7 +20,7 @@
 		id: course?.id ?? '',
 		courseName: course?.courseName ?? '',
 		description: course?.description ?? '',
-		status: (course?.status ?? '') as CourseStatus | '',
+		status: (course?.status ?? 'Draft') as CourseStatus,
 		boxFolderId: course?.boxFolderId ?? '',
 		mondayBoardId: course?.mondayBoardId ?? ''
 	}));
@@ -57,7 +57,7 @@
 			description: form.description.trim(),
 			boxFolderId: folderIdOf(form.boxFolderId),
 			mondayBoardId: boardIdOf(form.mondayBoardId),
-			...(form.status ? { status: form.status } : {})
+			status: form.status
 		};
 		try {
 			if (editing) {
@@ -94,7 +94,6 @@
 	<div class="field">
 		<label for="cd-status">Status</label>
 		<select id="cd-status" bind:value={form.status}>
-			<option value="" disabled={editing && initial.status !== ''}>Not set</option>
 			<option value="Draft">Draft</option>
 			<option value="Released">Released</option>
 		</select>

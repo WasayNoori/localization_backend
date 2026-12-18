@@ -1,11 +1,11 @@
 <script lang="ts">
 	import type { CourseStatus } from '../types/catalog';
 
-	let { status }: { status: CourseStatus | null } = $props();
+	let { status }: { status: CourseStatus } = $props();
 </script>
 
 <span class="pill" class:released={status === 'Released'} class:draft={status === 'Draft'}>
-	{status ?? 'No status'}
+	{status}
 </span>
 
 <style>

@@ -24,7 +24,7 @@ export interface ImportCourseInput {
   courseName: string;
   /** Course description. Omit to leave the stored one unchanged; "" clears it. */
   description?: string;
-  /** 'Released' | 'Draft'. Omit to leave the stored status unchanged. */
+  /** 'Released' | 'Draft'. Omit to leave the stored status unchanged (a new course starts as Draft). */
   status?: "Released" | "Draft";
   /** Top-level Box folder id. Omit to leave it unchanged; "" clears it. */
   boxFolderId?: string;
@@ -104,7 +104,7 @@ export async function importCourseStructure(
 
       await tx
         .insert(courses)
-        .values({ id: input.id, courseName: input.courseName, description: description ?? null, status: input.status ?? null, boxFolderId: boxFolderId ?? null, mondayBoardId: mondayBoardId ?? null })
+        .values({ id: input.id, courseName: input.courseName, description: description ?? null, status: input.status ?? "Draft", boxFolderId: boxFolderId ?? null, mondayBoardId: mondayBoardId ?? null })
         .onConflictDoUpdate({
           target: courses.id,
           set: {

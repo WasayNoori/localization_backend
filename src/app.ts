@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { container } from "./plugins/container.js";
 import { auth } from "./plugins/auth.js";
+import { courseLock } from "./plugins/course-lock.js";
 import { swaggerDocs } from "./plugins/swagger.js";
 import { frontend } from "./plugins/frontend.js";
 import { routes } from "./routes/index.js";
@@ -33,6 +34,8 @@ export async function buildApp(): Promise<FastifyInstance> {
  */
 async function api(app: FastifyInstance): Promise<void> {
   await app.register(auth);
+  // Released courses are read-only for every route below (fail-safe; see docs/decisions.md).
+  await app.register(courseLock);
   // Detachable module: interim logins until Entra ID (see src/modules/local-auth/README.md).
   await app.register(localAuthModule);
   await app.register(routes);

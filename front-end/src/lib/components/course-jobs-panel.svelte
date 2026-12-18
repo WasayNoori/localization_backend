@@ -99,7 +99,7 @@
 		if (j.progress.options?.scriptOnly === 'true') return 'script';
 		return null;
 	}
-	const TEXT_FILE: Record<TextOnly, string> = { segments: 'Segments.txt', script: 'Script.txt' };
+	const TEXT_FILE: Record<TextOnly, string> = { segments: 'Segment lists', script: 'Full scripts' };
 	const isJobStarted = (b: unknown): b is { job: ProcessingJob } => typeof b === 'object' && b !== null && 'job' in b;
 	const isRunning = (type: string, code: string) => jobs.some((j) => active(j) && j.type === type && j.targetLanguage === code);
 	/** True when every selected language already has this kind of job running. */
@@ -249,20 +249,20 @@
 		<button
 			type="button"
 			class="btn btn-sm"
-			title="Writes each lesson's Segments.txt to Box — no audio"
+			title="Saves each lesson's segment list (“<Language> Segments.txt”: one numbered line per segment, matching the clip numbers) in its Box folder. No audio is generated and there's no ElevenLabs cost — use it to refresh the text files after editing translations. Audio runs write it too."
 			disabled={busy || !boxFolderId || !audioCodes.length || runningFor('generate', audioCodes)}
 			onclick={() => start('generate', { textOnly: 'segments' })}
 		>
-			Segments.txt only
+			Save segment lists
 		</button>
 		<button
 			type="button"
 			class="btn btn-sm"
-			title="Writes each lesson's full script (“<Language> Script.txt”) to Box — no audio"
+			title="Saves each lesson's whole translated script as one paragraph (“<Language> Script.txt”) in its Box folder, e.g. for a reviewer or voice talent to read. No audio, no ElevenLabs cost. Lessons not fully translated are skipped."
 			disabled={busy || !boxFolderId || !audioCodes.length || runningFor('generate', audioCodes)}
 			onclick={() => start('generate', { textOnly: 'script' })}
 		>
-			Write Script.txt
+			Save full scripts
 		</button>
 		<button type="button" class="btn btn-sm" disabled={auditing || !boxFolderId || !audioCodes.length} onclick={runAudit}>
 			{auditing ? 'Auditing…' : 'Audit'}
@@ -277,8 +277,8 @@
 		so running again continues where a run stopped. For the outline alone (to review it first), use the <b>Course scaffolding</b> panel on this page.
 		<br /><b>Generate audio</b> runs on the server — you can close this page and come back. The ticked languages start as English plus
 		every language with a voice in Settings; the buttons use the ticked ones (Translate ignores English). Each language does the whole course before the next starts (audio: English first);
-		the ones waiting show as Queued. <b>Segments.txt only</b> writes each lesson's text file to Box without generating audio;
-		<b>Write Script.txt</b> writes each lesson's whole script as one paragraph (e.g. "Italian Script.txt") next to it — only for lessons fully translated.
+		the ones waiting show as Queued. <b>Save segment lists</b> writes each lesson's "&lt;Language&gt; Segments.txt" (one numbered line per segment, matching the clips) to Box without generating audio;
+		<b>Save full scripts</b> writes each lesson's whole script as one paragraph (e.g. "Italian Script.txt") next to it — only for lessons fully translated. Neither costs ElevenLabs credits.
 		<b>Audit</b> checks every lesson has one clip in Box per segment, its Segments.txt, and nothing out of place — it also runs
 		at the end of every audio job.
 		{#if !boxFolderId}<span class="warn">Audio needs the course's Box folder — <a href="/courses/{encodeURIComponent(courseId)}/edit">set it</a>.</span>{/if}

@@ -31,6 +31,8 @@ import { CourseSplitJobResumer } from "../services/jobs/CourseSplitJobResumer.js
 import type { ILessonReadinessService } from "../interfaces/ILessonReadinessService.js";
 import { DbLessonReadinessService } from "../services/readiness/DbLessonReadinessService.js";
 import type { IDashboardService } from "../interfaces/IDashboardService.js";
+import type { ICourseLock } from "../interfaces/ICourseLock.js";
+import { DbCourseLock } from "../services/catalog/DbCourseLock.js";
 import { DbDashboardService } from "../services/dashboard/DbDashboardService.js";
 import type { ILessonOutputStore } from "../interfaces/ILessonOutputStore.js";
 import { LocalFolderLessonOutputStore } from "../services/output/LocalFolderLessonOutputStore.js";
@@ -68,6 +70,8 @@ declare module "fastify" {
     lessonReadiness: ILessonReadinessService;
     /** The console's home page: jobs across courses, attention items, per-language course state. */
     dashboardService: IDashboardService;
+    /** Released courses are read-only; the course-lock hook asks this. */
+    courseLock: ICourseLock;
     /** Null when LOCAL_OUTPUT_ROOT isn't set. */
     lessonOutputStore: ILessonOutputStore | null;
     /** monday.com, read-only (course boards). */
@@ -122,6 +126,7 @@ export const container = fp(async (app: FastifyInstance) => {
   const lessonReadiness = new DbLessonReadinessService(db);
   app.decorate("lessonReadiness", lessonReadiness);
   app.decorate("dashboardService", new DbDashboardService(db, lessonReadiness));
+  app.decorate("courseLock", new DbCourseLock(db) as ICourseLock);
 
   const lessonOutputStore = env.LOCAL_OUTPUT_ROOT ? new LocalFolderLessonOutputStore(env.LOCAL_OUTPUT_ROOT) : null;
   app.decorate("lessonOutputStore", lessonOutputStore);

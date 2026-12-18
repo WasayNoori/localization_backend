@@ -52,7 +52,7 @@ export async function createCourse(db: Database, input: NewCourseInput) {
       id,
       courseName: values.courseName,
       description: values.description ?? null,
-      status: values.status ?? null,
+      status: values.status ?? "Draft",
       boxFolderId: values.boxFolderId ?? null,
       mondayBoardId: values.mondayBoardId ?? null,
     })

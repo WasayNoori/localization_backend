@@ -21,7 +21,7 @@ export async function load({ params, url }) {
 	return {
 		language,
 		localization,
-		course: { id: course.id, courseName: course.courseName },
+		course: { id: course.id, courseName: course.courseName, status: course.status },
 		section: section ? { index: section.sectionIndex, title: section.title } : null,
 		lessonNumber: section && placement?.position ? `${section.sectionIndex}.${placement.position}` : null,
 		coverage: placement?.localization ?? [],
