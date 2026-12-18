@@ -1,9 +1,15 @@
 <script lang="ts">
 	// The seven localization steps with each one's state for this course. State is
-	// always written out (not colour alone).
+	// always written out (not colour alone); a step needing attention says why.
+	// Each tile is a button that takes you to where that step is done or fixed.
 	import { PIPELINE_STEPS, type StepId, type StepState } from '../localization/pipeline';
 
-	let { states }: { states: Record<StepId, StepState> } = $props();
+	interface Props {
+		states: Record<StepId, StepState>;
+		reasons?: Partial<Record<StepId, string>>;
+		onselect?: (step: StepId) => void;
+	}
+	let { states, reasons = {}, onselect }: Props = $props();
 
 	const LABEL: Record<StepState, string> = { done: 'Done', current: 'Current', attention: 'Needs attention', todo: 'Not started' };
 </script>
@@ -12,11 +18,13 @@
 	{#each PIPELINE_STEPS as step, i (step.id)}
 		{@const state = states[step.id]}
 		<li class={state} aria-current={state === 'current' ? 'step' : undefined}>
-			<span class="n" aria-hidden="true">{state === 'done' ? '✓' : state === 'attention' ? '!' : i + 1}</span>
-			<span class="text">
-				<span class="label">{step.label}</span>
-				<span class="state">{LABEL[state]}</span>
-			</span>
+			<button type="button" class="tile tap" onclick={() => onselect?.(step.id)} title="Go to {step.label}">
+				<span class="n" aria-hidden="true">{state === 'done' ? '✓' : state === 'attention' ? '!' : i + 1}</span>
+				<span class="text">
+					<span class="label">{step.label}</span>
+					<span class="state">{state === 'attention' && reasons[step.id] ? reasons[step.id] : LABEL[state]}</span>
+				</span>
+			</button>
 		</li>
 	{/each}
 </ol>
@@ -31,14 +39,28 @@
 		gap: 8px;
 	}
 	li {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 8px 10px;
 		border-radius: var(--radius);
 		background: var(--color-surface);
 		border: 1px solid var(--color-border);
 		min-height: 44px;
+	}
+	.tile {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		height: 100%;
+		padding: 8px 10px;
+		border: 0;
+		border-radius: var(--radius);
+		background: none;
+		font: inherit;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.tile:hover {
+		background: var(--color-surface-muted);
 	}
 	.n {
 		flex: none;

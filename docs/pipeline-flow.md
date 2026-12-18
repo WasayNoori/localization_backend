@@ -71,6 +71,9 @@ the missing clips, with `BoxClipStore`. The CLI below remains for local runs.
 `{ scriptOnly: true }` on the same endpoint writes only each lesson's
 `<Language> Script.txt` (full script, one paragraph) — not part of a normal
 audio run and not checked by the audit.
+The job ends with the audit: work not done yet (no script, not translated,
+no audio yet) is listed as **missing** and leaves the job `completed`; only
+**problems** (something there but wrong) make it `failed`.
 
 `generateCourseAudio` calls the lesson-level generate loop below for each
 lesson (languages in parallel, lessons one at a time) with a

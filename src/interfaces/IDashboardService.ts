@@ -20,7 +20,7 @@ export interface DashboardJob {
 
 /**
  * failed-job: the newest job of its kind (course + type + language) failed.
- * audit-failed: the newest audio job's audit didn't pass.
+ * audit-failed: the newest audio job's audit found problems (missing work alone isn't one; an out-of-date audit isn't one).
  * flagged-names: Claude flagged translated names/descriptions.
  * stale-lessons: scripts changed after the split (re-split needed).
  */
@@ -47,8 +47,12 @@ export interface DashboardLanguage {
   lessonsComplete: number;
   /** Course name, section titles, lesson names: current translations and Claude flags. English: null. */
   scaffolding: { translated: number; flagged: number } | null;
-  /** The newest audio job's audit; null = no audio job has run an audit. */
-  audit: { ok: boolean; problems: number; checkedAt: string } | null;
+  /**
+   * The newest audio job's audit; null = no audio job has run an audit.
+   * ok = complete; problems = things wrong; missing = lessons (or course-level items) not done yet.
+   * outdated = another job in this language finished after the audit, so its findings may no longer hold (never an attention item).
+   */
+  audit: { ok: boolean; problems: number; missing: number; checkedAt: string; outdated: boolean } | null;
   /** Status of the newest job per type in this language, e.g. { translate: "completed", quiz: "failed" }. */
   latestJobs: Record<string, string>;
 }

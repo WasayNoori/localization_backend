@@ -1,7 +1,7 @@
 // src/services/audit/auditCourseAudio.ts
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Database } from "../../db/client.js";
-import { courses, lessonSegments, ttsClips } from "../../db/schema.js";
+import { courses, lessons, lessonSegments, segmentTranslations, ttsClips } from "../../db/schema.js";
 import type { IFileStorageService, StoredItem } from "../../interfaces/IFileStorageService.js";
 import type { ICourseAuditCheck } from "../../interfaces/ICourseAuditCheck.js";
 import { courseLessonOrder } from "../translation/translateCourseLessons.js";
@@ -18,15 +18,30 @@ export interface CourseAudioAudit {
   courseId: string;
   language: string;
   checkedAt: string;
-  /** True when every lesson has a Box clip per segment, its Segments.txt, and nothing is out of place. */
+  /** True when the language is complete: nothing missing and nothing wrong. */
   ok: boolean;
   lessons: number;
+  /** Lessons with nothing missing and nothing wrong. */
   lessonsOk: number;
   totals: { segments: number; clipsInDb: number; clipsInBox: number };
-  /** Things that are wrong — a lesson isn't complete in Box. */
+  /** Something is there but wrong (a clip in Box isn't the one the database points to, failed QC…). */
   problems: { lessonId?: string; problem: string }[];
+  /**
+   * Not done yet — incomplete, not an error ("Missing script", "Missing
+   * audio", "Missing quiz"…). Grouped: one entry per kind, with the lessons
+   * it applies to (none = course-level, e.g. the quiz).
+   */
+  missing: MissingGroup[];
   /** Worth a look, but not wrong in themselves (e.g. a gap in lesson numbering, an extra file). */
   warnings: { lessonId?: string; warning: string }[];
+}
+
+export interface MissingGroup {
+  /** Short label, e.g. "Missing script". */
+  what: string;
+  /** Where/how, for course-level items (e.g. the quiz workbook's Box path). */
+  detail?: string;
+  lessonIds: string[];
 }
 
 export class AuditError extends Error {
@@ -45,6 +60,11 @@ export class AuditError extends Error {
  * translated and in Box, quiz workbook in Box — translated languages only);
  * their findings have no lessonId and start with the check's name. Reads Box
  * fresh; changes nothing.
+ *
+ * Two kinds of finding: `missing` = not done yet (no script, not split, not
+ * translated, no audio yet) — the course is incomplete, nothing failed;
+ * `problems` = something exists but is wrong. Both keep `ok` false; only
+ * problems fail the audio job.
  */
 export async function auditCourseAudio(deps: AuditCourseAudioDeps, courseId: string, language: string): Promise<CourseAudioAudit> {
   const { db, fileStorageService: box } = deps;
@@ -61,7 +81,14 @@ export async function auditCourseAudio(deps: AuditCourseAudioDeps, courseId: str
     lessonsOk: 0,
     totals: { segments: 0, clipsInDb: 0, clipsInBox: 0 },
     problems: [],
+    missing: [],
     warnings: [],
+  };
+  const missingByWhat = new Map<string, MissingGroup>();
+  const addMissing = (what: string, lessonId?: string, detail?: string) => {
+    const group = missingByWhat.get(what) ?? { what, ...(detail ? { detail } : {}), lessonIds: [] };
+    if (lessonId) group.lessonIds.push(lessonId);
+    missingByWhat.set(what, group);
   };
   const lessonIds = await courseLessonOrder(db, courseId);
   audit.lessons = lessonIds.length;
@@ -71,42 +98,53 @@ export async function auditCourseAudio(deps: AuditCourseAudioDeps, courseId: str
     try {
       const found = await check.check({ db, fileStorageService: box, course: { id: course.id, boxFolderId: course.boxFolderId, mondayBoardId: course.mondayBoardId }, language });
       audit.problems.push(...found.problems.map((p) => ({ problem: `${check.name}: ${p}` })));
+      for (const m of found.missing) addMissing(m.what, undefined, m.detail);
       audit.warnings.push(...found.warnings.map((w) => ({ warning: `${check.name}: ${w}` })));
     } catch (err) {
       audit.problems.push({ problem: `${check.name}: check couldn't run — ${err instanceof Error ? err.message : String(err)}` });
     }
   }
 
+  // No language folder isn't a finding by itself: each lesson below reports
+  // its own state (no audio yet = missing; clips the database says are in Box = problem).
   const languageFolderId = await box.findFolderPath(course.boxFolderId, [languageFolder(language)]);
-  if (!languageFolderId) {
-    audit.problems.push({ problem: `No ${languageFolder(language)} folder in the course's Box folder` });
-    return audit;
-  }
-  const inCourse = new Set(lessonIds);
-  for (const item of await box.listItems(languageFolderId)) {
-    if (item.type === "folder" && !inCourse.has(item.name)) {
-      audit.warnings.push({ lessonId: item.name, warning: `Folder ${languageFolder(language)}/${item.name} in Box isn't a lesson of this course` });
+  if (languageFolderId) {
+    const inCourse = new Set(lessonIds);
+    for (const item of await box.listItems(languageFolderId)) {
+      if (item.type === "folder" && !inCourse.has(item.name)) {
+        audit.warnings.push({ lessonId: item.name, warning: `Folder ${languageFolder(language)}/${item.name} in Box isn't a lesson of this course` });
+      }
     }
   }
 
   for (const lessonId of lessonIds) {
-    const problems = await auditLesson(deps, course.boxFolderId, lessonId, language, audit);
-    audit.problems.push(...problems.map((problem) => ({ lessonId, problem })));
-    if (!problems.length) audit.lessonsOk++;
+    const found = await auditLesson(deps, course.boxFolderId, languageFolderId !== null, lessonId, language, audit);
+    audit.problems.push(...found.problems.map((problem) => ({ lessonId, problem })));
+    for (const m of found.missing) addMissing(m, lessonId);
+    if (!found.problems.length && !found.missing.length) audit.lessonsOk++;
   }
-  audit.ok = audit.problems.length === 0;
+  audit.missing = [...missingByWhat.values()];
+  audit.ok = audit.problems.length === 0 && audit.missing.length === 0;
   return audit;
+}
+
+interface LessonFindings {
+  problems: string[];
+  /** Same text for the same kind across lessons, so they group (segment ranges make partial ones their own group). */
+  missing: string[];
 }
 
 async function auditLesson(
   deps: AuditCourseAudioDeps,
   courseFolderId: string,
+  languageFolderInBox: boolean,
   lessonId: string,
   language: string,
   audit: CourseAudioAudit
-): Promise<string[]> {
+): Promise<LessonFindings> {
   const { db, fileStorageService: box } = deps;
   const problems: string[] = [];
+  const missing: string[] = [];
   const target = { lessonId, language };
 
   const segments = await db
@@ -114,14 +152,30 @@ async function auditLesson(
     .from(lessonSegments)
     .where(eq(lessonSegments.lessonId, lessonId))
     .orderBy(asc(lessonSegments.sequenceIndex));
-  if (!segments.length) return ["Not parsed — no segments"];
+  if (!segments.length) {
+    // Parsing reads script_text, falling back to the Box source script.
+    const [lesson] = await db.select({ scriptText: lessons.scriptText, boxFileId: lessons.boxFileId }).from(lessons).where(eq(lessons.id, lessonId)).limit(1);
+    return { problems, missing: [lesson?.scriptText || lesson?.boxFileId ? "Not split" : "Missing script"] };
+  }
   audit.totals.segments += segments.length;
+  const segmentIds = segments.map((s) => s.id);
+
+  // Audio skips a lesson not fully translated, so it can't have clips yet.
+  if (language !== "en") {
+    const translated = await db
+      .select({ segmentId: segmentTranslations.segmentId })
+      .from(segmentTranslations)
+      .where(and(eq(segmentTranslations.targetLanguage, language), inArray(segmentTranslations.segmentId, segmentIds)));
+    if (translated.length < segments.length) return { problems, missing: ["Missing translation"] };
+  }
 
   // Database: one active (not superseded) clip per segment, with a Box file id.
   const clips = await db
     .select({ segmentId: ttsClips.segmentId, boxFileId: ttsClips.boxFileId, qcStatus: ttsClips.qcStatus })
     .from(ttsClips)
-    .where(and(eq(ttsClips.language, language), ne(ttsClips.qcStatus, "superseded"), inArray(ttsClips.segmentId, segments.map((s) => s.id))));
+    .where(and(eq(ttsClips.language, language), ne(ttsClips.qcStatus, "superseded"), inArray(ttsClips.segmentId, segmentIds)));
+  if (!clips.length) return { problems, missing: ["Missing audio"] };
+
   const clipBySegment = new Map<string, (typeof clips)[number]>();
   for (const c of clips) {
     if (clipBySegment.has(c.segmentId)) problems.push(`Segment ${segmentNumberOf(segments, c.segmentId)} has more than one active clip`);
@@ -139,19 +193,21 @@ async function auditLesson(
     audit.totals.clipsInDb++;
     expectedIds.set(clipFileName(target, i + 1), clip.boxFileId);
   });
-  if (noClip.length) problems.push(`No clip for segment(s) ${ranges(noClip)} of ${segments.length}`);
+  if (noClip.length) missing.push(`Missing clip(s) ${ranges(noClip)} of ${segments.length}`);
   if (noBoxId.length) problems.push(`Clip(s) ${ranges(noBoxId)} not in Box (no Box file id)`);
   if (qcFailed.length) problems.push(`Clip(s) ${ranges(qcFailed)} failed QC`);
+  if (!expectedIds.size) return { problems, missing };
 
   // Box: lesson folder, Segments.txt, and exactly clips 001…N, each the file the database points to.
-  const lessonFolderId = await box.findFolderPath(courseFolderId, lessonDirInCourse(target));
-  if (!lessonFolderId) return [...problems, `No lesson folder ${lessonDirInCourse(target).join("/")} in Box`];
+  // From here the database says clips are in Box, so whatever Box lacks is a problem.
+  const lessonFolderId = languageFolderInBox ? await box.findFolderPath(courseFolderId, lessonDirInCourse(target)) : null;
+  if (!lessonFolderId) return { problems: [...problems, `No lesson folder ${lessonDirInCourse(target).join("/")} in Box`], missing };
   const lessonItems = byName(await box.listItems(lessonFolderId));
-  if (lessonItems.get(segmentsFileName(target))?.type !== "file") problems.push(`${segmentsFileName(target)} missing in Box`);
+  if (lessonItems.get(segmentsFileName(target))?.type !== "file") missing.push(`Missing ${segmentsFileName(target)}`);
 
   const clipsFolderName = clipsDirInCourse(target).at(-1)!;
   const clipsFolder = lessonItems.get(clipsFolderName);
-  if (clipsFolder?.type !== "folder") return [...problems, `No "${clipsFolderName}" folder in Box`];
+  if (clipsFolder?.type !== "folder") return { problems: [...problems, `No "${clipsFolderName}" folder in Box`], missing };
   const files = byName((await box.listItems(clipsFolder.id)).filter((i) => i.type === "file"));
 
   const missingInBox: number[] = [];
@@ -159,15 +215,16 @@ async function auditLesson(
   for (let n = 1; n <= segments.length; n++) {
     const name = clipFileName(target, n);
     const file = files.get(name);
+    const expected = expectedIds.get(name);
     if (!file) {
-      missingInBox.push(n);
+      // Only a clip the database says is in Box; one not generated yet is already missing above.
+      if (expected) missingInBox.push(n);
       continue;
     }
     audit.totals.clipsInBox++;
-    const expected = expectedIds.get(name);
     if (expected && expected !== file.id) wrongFile.push(n);
   }
-  if (missingInBox.length) problems.push(`Clip file(s) ${ranges(missingInBox)} missing in Box`);
+  if (missingInBox.length) problems.push(`Clip file(s) ${ranges(missingInBox)} missing in Box (the database says they're there)`);
   if (wrongFile.length) problems.push(`Clip(s) ${ranges(wrongFile)}: the Box file isn't the one the database points to`);
 
   const expectedNames = new Set(Array.from({ length: segments.length }, (_, i) => clipFileName(target, i + 1)));
@@ -175,7 +232,7 @@ async function auditLesson(
   if (extra.length) {
     audit.warnings.push({ lessonId, warning: `Extra file(s) in "${clipsFolderName}": ${extra.join(", ")} (left from an earlier, longer version?)` });
   }
-  return problems;
+  return { problems, missing };
 }
 
 const byName = (items: StoredItem[]) => new Map(items.map((i) => [i.name, i]));

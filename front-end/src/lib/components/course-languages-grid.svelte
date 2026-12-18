@@ -1,10 +1,12 @@
 <script lang="ts">
-	// Every language of the course in one table: translation, audio, voice,
+	// Every language of the course in one table: translation and audio progress
+	// (% of segments, counts), voice,
 	// outline, quiz and audit. Row links are shortcuts only; actions live in the
 	// Next step card and the sections below.
+	import AudioAuditSummary from '$lib/components/audio-audit-summary.svelte';
 	import StatusChip from '$lib/components/status-chip.svelte';
 	import { AUDIO_LANGUAGES, SOURCE_LANGUAGE } from '$lib/config/languages';
-	import { factsFor, isTranslated, isVoiced, type ChipTone, type CourseFacts, type CourseSection } from '$lib/localization/pipeline';
+	import { factsFor, type ChipTone, type CourseFacts, type CourseSection } from '$lib/localization/pipeline';
 	import type { LanguageVoiceSettings } from '$lib/types/voice-settings';
 
 	interface Props {
@@ -12,8 +14,10 @@
 		voices: LanguageVoiceSettings[] | null;
 		voiceNames: Record<string, string>;
 		onopen: (section: CourseSection) => void;
+		/** Shows what Claude flagged in that language (the "N flagged" outline chip). */
+		onflagged: (code: string) => void;
 	}
-	let { facts, voices, voiceNames, onopen }: Props = $props();
+	let { facts, voices, voiceNames, onopen, onflagged }: Props = $props();
 
 	const fmt = new Intl.NumberFormat();
 	type Cell = { label: string; tone: ChipTone };
@@ -23,21 +27,17 @@
 		failed: { label: 'Failed', tone: 'attention' }
 	};
 
-	function translation(code: string): Cell {
-		if (code === SOURCE_LANGUAGE.code) return { label: 'Source', tone: 'todo' };
+	/** Segment progress for one column: a bar with % and counts, plus the latest job's state when it's queued, running or failed. */
+	type Progress = { done: number; percent: number; job?: Cell };
+	const percentOf = (n: number) => (facts.segmentCount ? Math.floor((n / facts.segmentCount) * 100) : 0);
+	function translation(code: string): Progress | null {
+		if (code === SOURCE_LANGUAGE.code) return null;
 		const l = factsFor(facts, code);
-		const job = JOB[l.latestJobs.translate ?? ''];
-		if (job) return job;
-		if (isTranslated(facts, code)) return { label: 'Done', tone: 'done' };
-		if (l.translated > 0) return { label: `${fmt.format(l.translated)}/${fmt.format(facts.segmentCount)}`, tone: 'progress' };
-		return { label: 'Not started', tone: 'todo' };
+		return { done: l.translated, percent: percentOf(l.translated), job: JOB[l.latestJobs.translate ?? ''] };
 	}
-	function audio(code: string): Cell {
+	function audio(code: string): Progress {
 		const l = factsFor(facts, code);
-		const job = JOB[l.latestJobs.generate ?? ''];
-		if (job) return job;
-		if (isVoiced(facts, code)) return { label: `${fmt.format(l.audioReady)}/${fmt.format(facts.segmentCount)}`, tone: 'done' };
-		return { label: `${fmt.format(l.audioReady)}/${fmt.format(facts.segmentCount)}`, tone: l.audioReady ? 'progress' : 'todo' };
+		return { done: l.audioReady, percent: percentOf(l.audioReady), job: JOB[l.latestJobs.generate ?? ''] };
 	}
 	function outline(code: string): Cell {
 		if (code === SOURCE_LANGUAGE.code) return { label: 'Source', tone: 'todo' };
@@ -53,11 +53,18 @@
 		if (status === 'completed') return { label: 'Done', tone: 'done' };
 		return JOB[status ?? ''] ?? { label: 'Not started', tone: 'todo' };
 	}
+	/** Problems (something wrong) outrank missing work (not done yet — neutral, never an error). */
 	function audit(code: string): Cell {
 		const a = factsFor(facts, code).audit;
 		if (!a) return { label: 'Not run', tone: 'todo' };
-		return a.ok ? { label: 'Passed', tone: 'done' } : { label: `${a.problems} problem(s)`, tone: 'attention' };
+		if (a.outdated) return { label: 'Out of date — re-run', tone: 'todo' };
+		if (a.ok) return { label: 'Passed', tone: 'done' };
+		if (a.problems) return { label: `${a.problems} problem(s)`, tone: 'attention' };
+		return { label: `${a.missing} missing`, tone: 'todo' };
 	}
+	/** The language whose audit findings are shown under its row. */
+	let openAudit = $state<string | null>(null);
+	const COLUMNS = 9;
 	const voiceOf = (code: string) => {
 		const v = voices?.find((x) => x.targetLanguage === code);
 		return voices === null ? '…' : v ? (voiceNames[v.voiceId] ?? v.voiceId) : 'Not set';
@@ -83,11 +90,60 @@
 			<tbody>
 				{#each AUDIO_LANGUAGES as lang (lang.code)}
 					{@const cells = [translation(lang.code), audio(lang.code)]}
+					{@const a = audit(lang.code)}
+					{@const detail = factsFor(facts, lang.code).audit?.detail}
 					<tr class:off={!facts.production.includes(lang.code)}>
 						<th scope="row"><span class="mono">{lang.label}</span> {lang.name}</th>
-						{#each cells as c, i (i)}<td><StatusChip label={c.label} tone={c.tone} /></td>{/each}
+						{#each cells as p, i (i)}
+							<td>
+								{#if p === null}
+									<StatusChip label="Source" tone="todo" />
+								{:else}
+									<span class="progress">
+										<span
+											class="meter"
+											class:full={p.percent === 100}
+											role="progressbar"
+											aria-label="{lang.name} {i === 0 ? 'translation' : 'audio'}"
+											aria-valuemin="0"
+											aria-valuemax="100"
+											aria-valuenow={p.percent}
+										><span style:width="{p.percent}%"></span></span>
+										<span class="pct">{p.percent}%</span>
+										<span class="count">{fmt.format(p.done)}/{fmt.format(facts.segmentCount)}</span>
+										{#if p.job}<StatusChip label={p.job.label} tone={p.job.tone} />{/if}
+									</span>
+								{/if}
+							</td>
+						{/each}
 						<td class="voice">{voiceOf(lang.code)}</td>
-						{#each [outline(lang.code), quiz(lang.code), audit(lang.code)] as c, i (i)}<td><StatusChip label={c.label} tone={c.tone} /></td>{/each}
+						<td>
+							{#if factsFor(facts, lang.code).scaffolding?.flagged}
+								<button type="button" class="chip-button tap" title="Show what Claude flagged in {lang.name}" onclick={() => onflagged(lang.code)}>
+									<StatusChip label={outline(lang.code).label} tone={outline(lang.code).tone} />
+								</button>
+							{:else}
+								<StatusChip label={outline(lang.code).label} tone={outline(lang.code).tone} />
+							{/if}
+						</td>
+						<td><StatusChip label={quiz(lang.code).label} tone={quiz(lang.code).tone} /></td>
+						<td>
+							{#if detail}
+								<button
+									type="button"
+									class="chip-button tap"
+									aria-expanded={openAudit === lang.code}
+									aria-controls="audit-{lang.code}"
+									title="Show the audit's findings"
+									onclick={() => (openAudit = openAudit === lang.code ? null : lang.code)}
+								>
+									<StatusChip label={a.label} tone={a.tone} />
+									<span class="caret" aria-hidden="true">{openAudit === lang.code ? '▴' : '▾'}</span>
+								</button>
+							{:else}
+								<StatusChip label={a.label} tone={a.tone} />
+							{/if}
+						</td>
 						<td class="links">
 							{#if lang.code !== SOURCE_LANGUAGE.code}
 								<a class="tap" href="?lang={lang.code}" data-sveltekit-noscroll>Titles</a>
@@ -95,6 +151,11 @@
 							{/if}
 						</td>
 					</tr>
+					{#if openAudit === lang.code && detail}
+							<tr class="findings" id="audit-{lang.code}">
+								<td colspan={COLUMNS}><AudioAuditSummary audit={detail} label="{lang.name} audit" open /></td>
+							</tr>
+					{/if}
 				{/each}
 			</tbody>
 		</table>
@@ -139,6 +200,36 @@
 	.off td {
 		opacity: 0.6;
 	}
+	.progress {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.meter {
+		display: inline-block;
+		width: 72px;
+		height: 6px;
+		border-radius: 3px;
+		background: var(--color-border-subtle);
+		overflow: hidden;
+	}
+	.meter > span {
+		display: block;
+		height: 6px;
+		background: var(--color-accent);
+		opacity: 0.6;
+	}
+	.meter.full > span {
+		opacity: 1;
+	}
+	.pct {
+		min-width: 3.5ch;
+		font-weight: 600;
+	}
+	.count {
+		font-size: 12px;
+		color: var(--color-text-muted);
+	}
 	.voice {
 		color: var(--color-text-secondary);
 	}
@@ -154,6 +245,25 @@
 		color: var(--color-accent);
 		text-decoration: underline;
 		cursor: pointer;
+	}
+	.chip-button {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		border: 0;
+		background: none;
+		padding: 0;
+		font: inherit;
+		cursor: pointer;
+	}
+	.caret {
+		font-size: 11px;
+		color: var(--color-text-muted);
+	}
+	.findings td {
+		border-top: 0;
+		padding-bottom: 10px;
+		white-space: normal;
 	}
 	.note {
 		margin: 8px 0 0;

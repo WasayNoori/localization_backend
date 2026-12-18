@@ -34,8 +34,8 @@ export interface DashboardLanguage {
 	lessonsComplete: number;
 	/** Names/descriptions: current translations and Claude flags. English: null. */
 	scaffolding: { translated: number; flagged: number } | null;
-	/** The newest audio job's audit; null = none yet. */
-	audit: { ok: boolean; problems: number; checkedAt: string } | null;
+	/** The newest audio job's audit; null = none yet. ok = complete; missing = lessons/items not done yet (not errors); outdated = a later job finished since. */
+	audit: { ok: boolean; problems: number; missing: number; checkedAt: string; outdated: boolean } | null;
 	/** Newest job status per type, e.g. { translate: 'completed', quiz: 'failed' }. */
 	latestJobs: Record<string, JobStatus>;
 }
@@ -43,7 +43,7 @@ export interface DashboardLanguage {
 export interface DashboardCourse {
 	id: string;
 	courseName: string;
-	status: CourseStatus | null;
+	status: CourseStatus;
 	boxFolderId: string | null;
 	mondayBoardId: string | null;
 	sectionCount: number;

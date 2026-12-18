@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Home: what's running, what needs a person, and where every course stands.
+	// Home: what's running and what needs a person (the course list lives under Courses).
 	// Running jobs are polled like the course jobs panel (GET /jobs/:id every few
 	// seconds); when one finishes the whole dashboard reloads.
 	import { invalidateAll } from '$app/navigation';
@@ -8,11 +8,10 @@
 	import { getJob } from '$lib/api/jobs';
 	import { getTtsOptions, listVoiceSettings } from '$lib/api/voice-settings';
 	import NewCourseDialog from '$lib/components/new-course-dialog.svelte';
-	import StatusChip from '$lib/components/status-chip.svelte';
 	import { AUDIO_LANGUAGES, findAudioLanguage } from '$lib/config/languages';
 	import { elapsed, jobDetail, jobDone, jobStepLabel } from '$lib/localization/job-labels';
-	import { PIPELINE_STEPS, languageChip, nextStep, productionLanguages, type CourseFacts } from '$lib/localization/pipeline';
-	import type { AttentionItem, DashboardCourse, DashboardJob, TtsUsage } from '$lib/types/dashboard';
+	import { PIPELINE_STEPS } from '$lib/localization/pipeline';
+	import type { AttentionItem, DashboardJob, TtsUsage } from '$lib/types/dashboard';
 	import type { LanguageVoiceSettings } from '$lib/types/voice-settings';
 
 	let { data } = $props();
@@ -66,19 +65,6 @@
 			.catch((err) => (usageError = err instanceof Error ? err.message : String(err)));
 	});
 
-	/** Languages a course is produced in: English + targets with a voice in Settings (all, until Settings load). */
-	const production = $derived(productionLanguages(AUDIO_LANGUAGES, voices?.map((v) => v.targetLanguage) ?? null));
-	const factsOf = (c: DashboardCourse): CourseFacts => ({
-		lessonCount: c.lessonCount,
-		segmentCount: c.segmentCount,
-		scaffoldingTotal: c.scaffoldingTotal,
-		boxFolderId: c.boxFolderId,
-		mondayBoardId: c.mondayBoardId,
-		readiness: c.readiness,
-		languages: c.languages,
-		production
-	});
-
 	const courseHref = (id: string) => `/courses/${encodeURIComponent(id)}`;
 	const langLabel = (code: string | null) => (code ? (findAudioLanguage(code)?.label ?? code.toUpperCase()) : '');
 	const fmt = new Intl.NumberFormat();
@@ -86,14 +72,34 @@
 
 	const ATTENTION: Record<AttentionItem['kind'], { title: string; action: string; href: (a: AttentionItem) => string }> = {
 		'failed-job': { title: 'Job failed', action: 'Open course to retry', href: (a) => courseHref(a.courseId) },
-		'audit-failed': { title: 'Audit not passing', action: 'See audit', href: (a) => courseHref(a.courseId) },
-		'stale-lessons': { title: 'Scripts changed after split', action: 'Re-split', href: (a) => courseHref(a.courseId) },
+		'audit-failed': { title: 'Audit problem', action: 'See audit', href: (a) => courseHref(a.courseId) },
+		'stale-lessons': { title: 'Script changed after split', action: 'Re-split', href: (a) => courseHref(a.courseId) },
 		'flagged-names': {
-			title: 'Names flagged by reviewer',
+			title: 'Flagged translation',
 			action: 'Review flags',
 			href: (a) => `${courseHref(a.courseId)}?lang=${encodeURIComponent(a.language ?? '')}&flagged=1`
 		}
 	};
+	/** Attention items bundled per course, in the order the backend lists them (one row per course, details on demand). */
+	const attentionByCourse = $derived.by(() => {
+		const byCourse = new Map<string, { courseId: string; courseName: string; items: AttentionItem[] }>();
+		for (const item of dashboard.attention) {
+			const entry = byCourse.get(item.courseId) ?? { courseId: item.courseId, courseName: item.courseName, items: [] };
+			entry.items.push(item);
+			byCourse.set(item.courseId, entry);
+		}
+		return [...byCourse.values()];
+	});
+	/** "Flagged translation · FR, ES" — one label per kind, with its languages. */
+	function attentionLabels(items: AttentionItem[]): string[] {
+		const langs = new Map<AttentionItem['kind'], string[]>();
+		for (const i of items) {
+			const list = langs.get(i.kind) ?? [];
+			if (i.language && !list.includes(langLabel(i.language))) list.push(langLabel(i.language));
+			langs.set(i.kind, list);
+		}
+		return [...langs].map(([kind, l]) => `${ATTENTION[kind].title}${l.length ? ` · ${l.join(', ')}` : ''}`);
+	}
 	const percent = (j: DashboardJob) => (j.progress.total ? Math.round((jobDone(j.progress) / j.progress.total) * 100) : 0);
 </script>
 
@@ -151,57 +157,37 @@
 		</section>
 
 		<section class="card panel" aria-labelledby="attention-title">
-			<h2 id="attention-title">Needs attention <span class="count">{dashboard.attention.length}</span></h2>
-			{#if dashboard.attention.length === 0}
+			<h2 id="attention-title">Needs attention <span class="count">{attentionByCourse.length}</span></h2>
+			{#if attentionByCourse.length === 0}
 				<p class="none">Nothing needs attention.</p>
 			{:else}
 				<ul class="attention">
-					{#each dashboard.attention as item (`${item.kind}:${item.courseId}:${item.language}:${item.jobId}`)}
-						{@const kind = ATTENTION[item.kind]}
-						<li class={item.kind}>
-							<div>
-								<strong>{kind.title}</strong>
-								<span class="muted">· {item.courseName}{#if item.language} · <span class="mono">{langLabel(item.language)}</span>{/if}</span>
-								<div class="detail">{item.detail}</div>
+					{#each attentionByCourse as course (course.courseId)}
+						{@const urgent = course.items.some((i) => i.kind === 'failed-job' || i.kind === 'audit-failed')}
+						<li class:urgent>
+							<div class="course-head">
+								<a class="tap" href={courseHref(course.courseId)}><strong>{course.courseName}</strong></a>
+								<span class="labels">{attentionLabels(course.items).join(' · ')}</span>
 							</div>
-							<a class="btn btn-sm tap" href={kind.href(item)}>{kind.action}</a>
+							<details>
+								<summary>Details ({course.items.length})</summary>
+								<ul class="items">
+									{#each course.items as item (`${item.kind}:${item.language}:${item.jobId}`)}
+										{@const kind = ATTENTION[item.kind]}
+										<li>
+											<div>
+												<strong>{kind.title}</strong>{#if item.language} · <span class="mono">{langLabel(item.language)}</span>{/if}
+												<div class="detail">{item.detail}</div>
+											</div>
+											<a class="btn btn-sm tap" href={kind.href(item)}>{kind.action}</a>
+										</li>
+									{/each}
+								</ul>
+							</details>
 						</li>
 					{/each}
 				</ul>
 			{/if}
-		</section>
-
-		<section class="card panel" aria-labelledby="glance-title">
-			<h2 id="glance-title">Courses at a glance</h2>
-			{#if dashboard.courses.length === 0}
-				<p class="none">No courses yet. <button type="button" class="link" onclick={() => (newCourse = true)}>Create one</button>.</p>
-			{:else}
-				<div class="scroll">
-					<table>
-						<thead>
-							<tr>
-								<th scope="col">Course</th>
-								{#each AUDIO_LANGUAGES as lang (lang.code)}<th scope="col" class="mono">{lang.label}</th>{/each}
-								<th scope="col">Next step</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each dashboard.courses as course (course.id)}
-								{@const facts = factsOf(course)}
-								<tr>
-									<th scope="row"><a class="tap" href={courseHref(course.id)}>{course.courseName}</a><span class="code mono">{course.id}</span></th>
-									{#each AUDIO_LANGUAGES as lang (lang.code)}
-										{@const chip = languageChip(facts, lang.code)}
-										<td><StatusChip label={chip.label} tone={chip.tone} /></td>
-									{/each}
-									<td class="next">{nextStep(facts).title}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			{/if}
-			<p class="foot"><a class="tap" href="/courses">All courses</a></p>
 		</section>
 	</div>
 
@@ -392,67 +378,51 @@
 		font-size: 12px;
 		color: var(--color-text-muted);
 	}
-	.attention li {
+	.attention > li {
+		padding: 10px 0 10px 12px;
+		border-top: 1px solid var(--color-border-subtle);
+		border-left: 3px solid var(--color-draft-text);
+	}
+	.attention > li.urgent {
+		border-left-color: var(--color-danger-text);
+	}
+	.course-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 12px;
+	}
+	.labels {
+		font-size: 12px;
+		color: var(--color-text-secondary);
+	}
+	.attention details {
+		margin-top: 4px;
+		font-size: 12px;
+	}
+	.attention summary {
+		cursor: pointer;
+		color: var(--color-accent);
+	}
+	.items {
+		list-style: none;
+		margin: 4px 0 0;
+		padding: 0;
+	}
+	.items li {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		flex-wrap: wrap;
 		gap: 8px 16px;
-		padding: 10px 0 10px 12px;
+		padding: 6px 0;
 		border-top: 1px solid var(--color-border-subtle);
-		border-left: 3px solid var(--color-draft-text);
-	}
-	.attention li.failed-job,
-	.attention li.audit-failed {
-		border-left-color: var(--color-danger-text);
 	}
 	.muted {
 		color: var(--color-text-muted);
 	}
 	.small {
 		font-size: 12px;
-	}
-	.scroll {
-		overflow-x: auto;
-	}
-	table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 13px;
-	}
-	th,
-	td {
-		text-align: left;
-		padding: 6px 10px;
-		border-top: 1px solid var(--color-border-subtle);
-		white-space: nowrap;
-	}
-	thead th {
-		border-top: 0;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--color-text-muted);
-	}
-	tbody th {
-		font-weight: 600;
-	}
-	.code {
-		display: block;
-		font-size: 11px;
-		font-weight: 400;
-		color: var(--color-text-muted);
-	}
-	.next {
-		color: var(--color-text-secondary);
-	}
-	.link {
-		border: 0;
-		background: none;
-		padding: 0;
-		font: inherit;
-		color: var(--color-accent);
-		text-decoration: underline;
-		cursor: pointer;
 	}
 	.foot {
 		margin: 8px 0 0;

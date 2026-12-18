@@ -4,7 +4,7 @@
 // course page so both say the same thing.
 import { SOURCE_LANGUAGE } from '../config/languages';
 import type { CourseReadiness, CourseStructure } from '../types/catalog';
-import type { JobStatus, ProcessingJob } from '../types/jobs';
+import type { AudioAudit, JobStatus, ProcessingJob } from '../types/jobs';
 
 export const PIPELINE_STEPS = [
 	{ id: 'course', label: 'Course', blurb: 'Create it with its Box folder, then import the structure from monday.com or JSON' },
@@ -25,9 +25,31 @@ export interface LanguageFacts {
 	audioReady: number;
 	/** Names/descriptions translated and current, and Claude flags. English: null. */
 	scaffolding: { translated: number; flagged: number } | null;
-	audit: { ok: boolean; problems: number } | null;
+	/** Newest audio job's audit: ok = complete; problems = things wrong; missing = lessons not done yet (not errors). */
+	audit: LanguageAudit | null;
 	/** Newest job status per type (translate, generate, quiz…). */
 	latestJobs: Record<string, JobStatus>;
+}
+
+export interface LanguageAudit {
+	ok: boolean;
+	problems: number;
+	missing: number;
+	/** Another job in this language finished after the audit, so its findings may no longer hold: neutral, never attention. */
+	outdated: boolean;
+	/** The full audit, when the facts come from the course's jobs. */
+	detail?: AudioAudit;
+}
+
+/** Lessons an audit lists as missing something; course-level items (quiz, outline) count one each. */
+export function missingCount(audit: AudioAudit): number {
+	const lessons = new Set<string>();
+	let courseLevel = 0;
+	for (const m of audit.missing ?? []) {
+		if (m.lessonIds.length) m.lessonIds.forEach((id) => lessons.add(id));
+		else courseLevel++;
+	}
+	return lessons.size + courseLevel;
 }
 
 export interface CourseFacts {
@@ -79,6 +101,34 @@ export function deliverablesDone(f: CourseFacts, code: string): boolean {
 	return outline && (!f.mondayBoardId || l.latestJobs.quiz === 'completed');
 }
 
+const codes = (list: string[]) => list.map((c) => c.toUpperCase()).join(', ');
+
+/** Why a step needs attention, in a few words ("Flagged names · FR, ES"); absent = it doesn't. */
+export function attentionReasons(f: CourseFacts): Partial<Record<StepId, string>> {
+	const hasLessons = f.lessonCount > 0;
+	const langs = f.production.map((c) => factsFor(f, c));
+	const where = (test: (l: LanguageFacts) => boolean) => langs.filter(test).map((l) => l.language);
+	const reasons: Partial<Record<StepId, string>> = {};
+	const add = (step: StepId, label: string, list: string[]) => {
+		if (!list.length) return;
+		const text = `${label} · ${codes(list)}`;
+		reasons[step] = reasons[step] ? `${reasons[step]}; ${text}` : text;
+	};
+	if (hasLessons && !f.boxFolderId) reasons.course = 'No Box folder';
+	if (f.readiness.stale > 0) reasons.split = `${f.readiness.stale} changed after split`;
+	add('translate', 'Flagged names', where((l) => (l.scaffolding?.flagged ?? 0) > 0));
+	add('translate', 'Job failed', where((l) => l.latestJobs.translate === 'failed'));
+	add('audio', 'Job failed', where((l) => l.latestJobs.generate === 'failed'));
+	add('deliverables', 'Quiz failed', where((l) => l.latestJobs.quiz === 'failed'));
+	add('audit', 'Problems', where((l) => !l.audit?.outdated && (l.audit?.problems ?? 0) > 0));
+	return reasons;
+}
+
+/** Languages with names or descriptions Claude flagged, in production order. */
+export function flaggedLanguages(f: CourseFacts): string[] {
+	return f.production.filter((c) => (factsFor(f, c).scaffolding?.flagged ?? 0) > 0);
+}
+
 /** Done / needs attention per step; the first step not done is "current", later ones "todo". */
 export function stepStates(f: CourseFacts): Record<StepId, StepState> {
 	const r = f.readiness;
@@ -92,21 +142,13 @@ export function stepStates(f: CourseFacts): Record<StepId, StepState> {
 		translate: hasLessons && targets.length > 0 && targets.every((c) => isTranslated(f, c)),
 		audio: hasLessons && f.production.every((c) => isVoiced(f, c)),
 		deliverables: hasLessons && targets.every((c) => deliverablesDone(f, c)),
-		audit: hasLessons && langs.every((l) => l.audit?.ok === true)
+		audit: hasLessons && langs.every((l) => l.audit?.ok === true && !l.audit.outdated)
 	};
-	const attention: Record<StepId, boolean> = {
-		course: hasLessons && !f.boxFolderId,
-		scripts: false,
-		split: r.stale > 0,
-		translate: langs.some((l) => l.latestJobs.translate === 'failed' || (l.scaffolding?.flagged ?? 0) > 0),
-		audio: langs.some((l) => l.latestJobs.generate === 'failed'),
-		deliverables: langs.some((l) => l.latestJobs.quiz === 'failed'),
-		audit: langs.some((l) => l.audit?.ok === false)
-	};
+	const reasons = attentionReasons(f);
 	let currentFound = false;
 	const states = {} as Record<StepId, StepState>;
 	for (const { id } of PIPELINE_STEPS) {
-		if (attention[id]) states[id] = 'attention';
+		if (reasons[id]) states[id] = 'attention';
 		else if (done[id]) states[id] = 'done';
 		else if (!currentFound) states[id] = 'current';
 		else states[id] = 'todo';
@@ -149,9 +191,9 @@ export function nextStep(f: CourseFacts): NextStep {
 	const undelivered = targets.filter((c) => !deliverablesDone(f, c));
 	if (undelivered.length)
 		return { step: 'deliverables', action: 'deliverables', title: 'Deliverables', detail: `Outline${f.mondayBoardId ? ' or quiz' : ''} not done for ${undelivered.map((c) => c.toUpperCase()).join(', ')}.` };
-	const unaudited = f.production.filter((c) => factsFor(f, c).audit?.ok !== true);
+	const unaudited = f.production.filter((c) => factsFor(f, c).audit?.ok !== true || factsFor(f, c).audit?.outdated);
 	if (unaudited.length)
-		return { step: 'audit', action: 'audit', title: 'Audit', detail: `${unaudited.map((c) => c.toUpperCase()).join(', ')} not audited or not passing.` };
+		return { step: 'audit', action: 'audit', title: 'Audit', detail: `${unaudited.map((c) => c.toUpperCase()).join(', ')} not audited, audit out of date, or not complete.` };
 	return { step: null, action: 'none', title: 'All done', detail: 'Every step is complete in every language.' };
 }
 
@@ -167,9 +209,10 @@ export function languageChip(f: CourseFacts, code: string): LanguageChip {
 	const pct = (n: number) => (f.segmentCount ? Math.floor((n / f.segmentCount) * 100) : 0);
 	if (active(l.latestJobs.generate)) return { label: 'Generating audio…', tone: 'running' };
 	if (active(l.latestJobs.translate)) return { label: 'Translating…', tone: 'running' };
-	if (l.audit?.ok === false || l.latestJobs.generate === 'failed' || l.latestJobs.translate === 'failed')
+	// Missing work (no script yet…) isn't attention — the stage chips below show how far it got.
+	if ((!l.audit?.outdated && (l.audit?.problems ?? 0) > 0) || l.latestJobs.generate === 'failed' || l.latestJobs.translate === 'failed')
 		return { label: 'Needs attention', tone: 'attention' };
-	if (l.audit?.ok) return { label: 'Audited', tone: 'done' };
+	if (l.audit?.ok && !l.audit.outdated) return { label: 'Audited', tone: 'done' };
 	if (f.segmentCount > 0 && isVoiced(f, code)) return { label: 'Audio ready', tone: 'done' };
 	if (l.audioReady > 0) return { label: `Audio ${pct(l.audioReady)}%`, tone: 'progress' };
 	if (code !== SOURCE_LANGUAGE.code && isTranslated(f, code)) return { label: 'Translated', tone: 'progress' };
@@ -181,15 +224,27 @@ export function languageChip(f: CourseFacts, code: string): LanguageChip {
 /** Newest status per job type and the newest audio audit, per language, from a course's jobs (newest first). */
 export function languageJobFacts(jobs: ProcessingJob[]): Map<string, Pick<LanguageFacts, 'latestJobs' | 'audit'>> {
 	const result = new Map<string, Pick<LanguageFacts, 'latestJobs' | 'audit'>>();
-	for (const j of jobs) {
-		if (!j.targetLanguage) continue;
-		// Segments.txt / Script.txt runs are their own kind; they don't stand for the audio.
-		if (j.type === 'generate' && (j.progress.options?.segmentsOnly === 'true' || j.progress.options?.scriptOnly === 'true')) continue;
-		const entry = result.get(j.targetLanguage) ?? { latestJobs: {}, audit: null };
-		result.set(j.targetLanguage, entry);
-		if (!(j.type in entry.latestJobs)) {
-			entry.latestJobs[j.type] = j.status;
-			if (j.type === 'generate' && j.progress.audit) entry.audit = { ok: j.progress.audit.ok, problems: j.progress.audit.problems.length };
+	// Segments.txt / Script.txt runs are their own kind; they don't stand for the audio or change what an audit checks.
+	const newest = jobs.filter(
+		(j, i) =>
+			j.targetLanguage &&
+			!(j.type === 'generate' && (j.progress.options?.segmentsOnly === 'true' || j.progress.options?.scriptOnly === 'true')) &&
+			jobs.findIndex((k) => k.targetLanguage === j.targetLanguage && k.type === j.type && !(k.type === 'generate' && (k.progress.options?.segmentsOnly === 'true' || k.progress.options?.scriptOnly === 'true'))) === i
+	);
+	const lastCompleted = new Map<string, number>();
+	for (const j of newest)
+		if (j.status === 'completed') lastCompleted.set(j.targetLanguage!, Math.max(lastCompleted.get(j.targetLanguage!) ?? 0, Date.parse(j.updatedAt)));
+	for (const j of newest) {
+		const code = j.targetLanguage!;
+		const entry = result.get(code) ?? { latestJobs: {}, audit: null };
+		result.set(code, entry);
+		const a = j.type === 'generate' ? j.progress.audit : undefined;
+		// An audio job failed only by its audit is shown in the Audit column, not again as a failed job.
+		const auditOnly = j.status === 'failed' && !!a && !j.progress.error && !j.progress.failed?.length;
+		entry.latestJobs[j.type] = auditOnly ? 'completed' : j.status;
+		if (a) {
+			const outdated = (lastCompleted.get(code) ?? 0) > Date.parse(a.checkedAt);
+			entry.audit = { ok: a.ok, problems: a.problems.length, missing: missingCount(a), outdated, detail: a };
 		}
 	}
 	return result;

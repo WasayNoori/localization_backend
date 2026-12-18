@@ -210,9 +210,10 @@ async function runCourseAudioJob(deps: CourseAudioJobDeps, job: ProcessingJob, b
     } catch (err) {
       progress = { ...progress, error: `Audit couldn't run: ${err instanceof Error ? err.message : String(err)}` };
     }
-    // Any failed lesson, a failed audit or an audit that couldn't run → "failed"; succeeded still lists what was done.
+    // Any failed lesson, an audit problem or an audit that couldn't run → "failed"; succeeded still lists what was done.
+    // Missing work (no script, not translated…) isn't a failure: the job did everything it could.
     progress = { ...progress, phase: "done" };
-    await save(progress.failed.length || !progress.audit?.ok ? "failed" : "completed");
+    await save(progress.failed.length || !progress.audit || progress.audit.problems.length ? "failed" : "completed");
   } catch (err) {
     progress = { ...progress, error: err instanceof Error ? err.message : String(err) };
     await save("failed");

@@ -3,7 +3,7 @@
 	import CourseStatusPill from '$lib/components/course-status-pill.svelte';
 	import CoverageBar from '$lib/components/coverage-bar.svelte';
 	import NewCourseDialog from '$lib/components/new-course-dialog.svelte';
-	import { TARGET_LANGUAGES } from '$lib/config/languages';
+	import { AUDIO_LANGUAGES } from '$lib/config/languages';
 	import { audioPercent } from '$lib/localization/coverage';
 
 	let { data } = $props();
@@ -33,6 +33,12 @@
 			return !q || c.courseName.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
 		})
 	);
+
+	/** Languages with any audio: done ones as a bare code, the rest as a bar; 0% is left out. */
+	const languagesOf = (course: (typeof data.courses)[number]) =>
+		AUDIO_LANGUAGES.map((lang) => ({ ...lang, percent: audioPercent(course.coverage, lang.code, course.segmentCount) })).filter(
+			(l) => l.percent > 0
+		);
 
 	const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 </script>
@@ -75,6 +81,7 @@
 			<span>Course</span><span>Status</span><span>Structure</span><span>Audio ready</span><span>Updated</span>
 		</div>
 		{#each visible as course (course.id)}
+			{@const langs = languagesOf(course)}
 			<a class="row" href="/courses/{encodeURIComponent(course.id)}">
 				<span>
 					<span class="name">{course.courseName}</span>
@@ -83,9 +90,13 @@
 				<span><CourseStatusPill status={course.status} /></span>
 				<span class="muted">{course.sectionCount} sections · {course.lessonCount} lessons</span>
 				<span class="langs">
-					{#each TARGET_LANGUAGES as lang (lang.code)}
-						<CoverageBar label={lang.label} percent={audioPercent(course.coverage, lang.code, course.segmentCount)} />
+					{#each langs.filter((l) => l.percent === 100) as lang (lang.code)}
+						<span class="done mono" title="{lang.name}: all audio ready">{lang.label}</span>
 					{/each}
+					{#each langs.filter((l) => l.percent < 100) as lang (lang.code)}
+						<span class="bar"><CoverageBar label={lang.label} percent={lang.percent} /></span>
+					{/each}
+					{#if langs.length === 0}<span class="muted small">None yet</span>{/if}
 				</span>
 				<span class="muted small">{dateFormat.format(new Date(course.updatedAt))}</span>
 			</a>
@@ -192,9 +203,22 @@
 		color: var(--color-text-muted);
 	}
 	.langs {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 12px;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+	}
+	.done {
+		font-size: 12px;
+		font-weight: 600;
+		padding: 2px 6px;
+		border-radius: var(--radius-sm);
+		background: var(--color-accent-soft);
+		color: var(--color-accent-text);
+	}
+	.bar {
+		flex: 1 1 120px;
+		max-width: 180px;
 	}
 	.muted {
 		color: var(--color-text-secondary);

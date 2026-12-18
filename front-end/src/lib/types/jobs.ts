@@ -26,15 +26,27 @@ export interface JobProgress {
 
 /** Completeness of a course's audio in one language (GET /courses/:courseId/localizations/:lang/audit). */
 export interface AudioAudit {
+	/** Complete: nothing missing, nothing wrong. */
 	ok: boolean;
 	checkedAt: string;
 	lessons: number;
 	lessonsOk: number;
 	totals: { segments: number; clipsInDb: number; clipsInBox: number };
-	/** Wrong — a lesson isn't complete in Box. */
+	/** Something is there but wrong (Box file isn't the database's, failed QC…). */
 	problems: { lessonId?: string; problem: string }[];
+	/** Not done yet, grouped by kind ("Missing script", "Missing audio"…). Not an error. Absent on older audits. */
+	missing?: AuditMissing[];
 	/** Worth a look, not wrong in themselves (numbering gaps, extra files). */
 	warnings: { lessonId?: string; warning: string }[];
+}
+
+/** One kind of missing work and the lessons it applies to (none = course-level, e.g. the quiz). */
+export interface AuditMissing {
+	/** Short label, e.g. "Missing script", "Missing quiz". */
+	what: string;
+	/** Where/how, for course-level items (e.g. the quiz workbook's Box path). */
+	detail?: string;
+	lessonIds: string[];
 }
 
 export interface CourseAudioAudit extends AudioAudit {

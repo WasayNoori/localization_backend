@@ -112,9 +112,20 @@ export class DbDashboardService implements IDashboardService {
     const attention: AttentionItem[] = [];
     const courseNames = new Map(courseList.map((c) => [c.id, c.courseName]));
 
+    // Newest finish of a completed job per course × language (text-only runs don't change what an audit checks).
+    const lastCompleted = new Map<string, Date>();
+    for (const job of latest) {
+      if (job.status !== "completed" || !job.targetLanguage || job.textOnly) continue;
+      const key = `${job.courseId}:${job.targetLanguage}`;
+      const prev = lastCompleted.get(key);
+      if (!prev || job.updatedAt > prev) lastCompleted.set(key, job.updatedAt);
+    }
+
     for (const job of latest) {
       const courseName = job.courseName ?? job.courseId;
-      if (job.status === "failed") {
+      // A job failed only by its audit's problems is the audit-failed item below, not a second one.
+      const auditOnly = job.status === "failed" && !job.progress.error && !job.progress.failed?.length && !!job.progress.audit?.problems.length;
+      if (job.status === "failed" && !auditOnly) {
         const p = job.progress;
         attention.push({
           kind: "failed-job",
@@ -128,11 +139,15 @@ export class DbDashboardService implements IDashboardService {
       }
       if (!job.targetLanguage || job.textOnly) continue;
       const entry = languageOf(job.courseId, job.targetLanguage);
-      entry.latestJobs[job.type] = job.status;
+      // An audio job failed only by its audit shows in the audit, not again as a failed job.
+      entry.latestJobs[job.type] = auditOnly ? "completed" : job.status;
       const audit = job.type === "generate" ? job.progress.audit : undefined;
       if (audit) {
-        entry.audit = { ok: audit.ok, problems: audit.problems.length, checkedAt: audit.checkedAt };
-        if (!audit.ok) {
+        // A job that finished after the audit (quiz, translation, audio) may have fixed what it found.
+        const outdated = (lastCompleted.get(`${job.courseId}:${job.targetLanguage}`)?.getTime() ?? 0) > new Date(audit.checkedAt).getTime();
+        entry.audit = { ok: audit.ok, problems: audit.problems.length, missing: missingLessons(audit), checkedAt: audit.checkedAt, outdated };
+        // Missing work isn't an attention item — the course's next step already says what to do. Nor is an out-of-date audit.
+        if (audit.problems.length && !outdated) {
           attention.push({
             kind: "audit-failed",
             courseId: job.courseId,
@@ -271,4 +286,15 @@ export class DbDashboardService implements IDashboardService {
     for (const r of lessonRows) add(r.courseId, r.language, lessonTitlesStale(r, r), r.reviewStatus);
     return result;
   }
+}
+
+/** Lessons the audit lists as missing something (not done yet); course-level items (quiz, outline) count as one each. */
+function missingLessons(audit: { missing?: { lessonIds: string[] }[] }): number {
+  const lessons = new Set<string>();
+  let courseLevel = 0;
+  for (const m of audit.missing ?? []) {
+    if (m.lessonIds.length) m.lessonIds.forEach((id) => lessons.add(id));
+    else courseLevel++;
+  }
+  return lessons.size + courseLevel;
 }

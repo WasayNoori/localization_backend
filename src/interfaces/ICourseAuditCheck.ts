@@ -13,8 +13,10 @@ export interface CourseAuditContext {
 }
 
 export interface CourseAuditFindings {
-  /** Fail the audit. */
+  /** Something is there but wrong (a stale translation, a workbook still in English). */
   problems: string[];
+  /** Not done yet — incomplete, not an error. `what` is a short label ("Missing quiz"); `detail` says where/how. */
+  missing: { what: string; detail?: string }[];
   /** Worth a look, don't fail it. */
   warnings: string[];
 }
